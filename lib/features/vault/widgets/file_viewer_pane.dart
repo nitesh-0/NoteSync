@@ -21,6 +21,16 @@ class FileViewerPane extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.notion;
+    final allItems = ref.watch(allItemsProvider).value ?? const <VaultItem>[];
+    VaultItem? parentItem;
+    if (item.parentId != null) {
+      for (final row in allItems) {
+        if (row.id == item.parentId) {
+          parentItem = row;
+          break;
+        }
+      }
+    }
     final storage = ref.watch(blobStorageProvider);
     final isImage = isImageMimeType(item.mimeType);
 
@@ -49,6 +59,56 @@ class FileViewerPane extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (parentItem != null) ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            key: const Key('file_back_to_parent_btn'),
+                            onTap: () {
+                              if (parentItem!.type == 'folder') {
+                                ref
+                                    .read(selectedFolderIdProvider.notifier)
+                                    .select(parentItem.id);
+                                ref
+                                    .read(selectedItemIdProvider.notifier)
+                                    .select(null);
+                              } else {
+                                ref
+                                    .read(selectedFolderIdProvider.notifier)
+                                    .select(null);
+                                ref
+                                    .read(selectedItemIdProvider.notifier)
+                                    .select(parentItem.id);
+                              }
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 16),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.arrow_back_rounded,
+                                    size: 15,
+                                    color: colors.textSecondary,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Back to ${displayPageTitle(parentItem.name, isNote: parentItem.type == 'note')}',
+                                    style: NotionTheme.inter(
+                                      size: 13,
+                                      weight: FontWeight.w500,
+                                      color: colors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

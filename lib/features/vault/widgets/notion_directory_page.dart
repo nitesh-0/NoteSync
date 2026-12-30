@@ -10,6 +10,7 @@ import '../../../core/utils/file_utils.dart';
 import '../../delete_flow/delete_flow_ui.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
+import '../vault_service.dart';
 import 'vault_dialogs.dart';
 
 enum _DirRowAction { rename, move, reEnableSync, delete }
@@ -42,7 +43,7 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
   Timer? _renameTimer;
   String? _activeFolderId;
   String? _lastSavedTitle;
-  late final _vaultService = ref.read(vaultServiceProvider);
+  late final VaultService _vaultService;
 
   /// Vertical offset (relative to the canvas stack) where the 9-dots handle
   /// appears after a click or hover.
@@ -57,6 +58,7 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
   @override
   void initState() {
     super.initState();
+    _vaultService = ref.read(vaultServiceProvider);
     _syncFromWidget();
   }
 

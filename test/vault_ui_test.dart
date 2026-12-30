@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localvault/core/constants.dart';
@@ -75,6 +75,7 @@ void main() {
       const sample = '''# Project Brief
 Free-form thoughts anywhere on the page.
 ## Goals
+### Sub-goal
 - Ship offline sync
 - [x] Build storage layer
 - [ ] Polish UI
@@ -88,6 +89,7 @@ Free-form thoughts anywhere on the page.
         PageBlockType.heading1,
         PageBlockType.text,
         PageBlockType.heading2,
+        PageBlockType.heading3,
         PageBlockType.bullet,
         PageBlockType.todo,
         PageBlockType.todo,
@@ -96,10 +98,10 @@ Free-form thoughts anywhere on the page.
         PageBlockType.image,
         PageBlockType.file,
       ]);
-      expect(blocks[4].checked, isTrue);
-      expect(blocks[5].checked, isFalse);
-      expect(blocks[8].refItemId, 'abc-123');
-      expect(blocks[9].refName, 'spec.pdf');
+      expect(blocks[5].checked, isTrue);
+      expect(blocks[6].checked, isFalse);
+      expect(blocks[9].refItemId, 'abc-123');
+      expect(blocks[10].refName, 'spec.pdf');
       expect(PageDocument.serialize(blocks), sample);
     });
 
@@ -370,10 +372,259 @@ Free-form thoughts anywhere on the page.
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('PAGES'), findsNothing);
+      expect(find.text('New page'), findsNothing);
       await tester.tap(find.byTooltip('Open menu'));
       await tester.pumpAndSettle();
-      expect(find.text('PAGES'), findsOneWidget);
+      expect(find.text('New page'), findsOneWidget);
+      expect(find.text('PAGES'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    testWidgets(
+        'Selecting text shows floating Turn-Into toolbar and converts to Heading 2',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () async => find
+            .byKey(const Key('note_editor_textfield'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      final fieldFinder = find.byKey(const Key('note_editor_textfield'));
+      await tester.enterText(fieldFinder, 'Important Section');
+      await tester.pump();
+
+      final tf = tester.widget<TextField>(fieldFinder);
+      tf.controller!.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 17);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('selection_format_toolbar')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('turn_into_heading2')));
+      await tester.pump(const Duration(milliseconds: 950));
+      await pumpUntil(tester, () async {
+        final items = await db.vaultDao.getAllItems();
+        final home = items.where((e) => e.name == 'Home').firstOrNull;
+        return home != null && home.version >= 2;
+      });
+
+      final saved = await tester.runAsync(() async {
+        final items = await db.vaultDao.getAllItems();
+        final home = items.firstWhere((e) => e.name == 'Home');
+        return storage.readBlobText(home.blobHash!);
+      });
+      expect(saved, '## Important Section');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    testWidgets(
+        'Outer page only shows immediate child page, never grandchildren',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.runAsync(() async {
+        final homeBlob = await storage.writeBytes(Uint8List(0));
+        final home = await db.vaultDao.createNote(
+          name: 'Home',
+          blobHash: homeBlob.hash,
+          sizeBytes: 0,
+        );
+        await db.vaultDao.setSetting('home_page_id', home.id);
+        final child = await db.vaultDao.createNote(
+          name: 'OuterChild',
+          parentId: home.id,
+          blobHash: homeBlob.hash,
+          sizeBytes: 0,
+        );
+        await db.vaultDao.createNote(
+          name: 'DeepGrandchild',
+          parentId: child.id,
+          blobHash: homeBlob.hash,
+          sizeBytes: 0,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () async => find.text('OuterChild').evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      // Home shows ONLY immediate child, NOT grandchild.
+      expect(find.text('OuterChild'), findsOneWidget);
+      expect(find.text('DeepGrandchild'), findsNothing);
+
+      // Entering OuterChild reveals DeepGrandchild!
+      await tester.tap(find.text('OuterChild'));
+      await pumpUntil(
+        tester,
+        () async => find.text('DeepGrandchild').evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('DeepGrandchild'), findsOneWidget);
+
+      // Enter DeepGrandchild and test top-bar Back button returns to OuterChild.
+      await tester.tap(find.text('DeepGrandchild'));
+      await pumpUntil(
+        tester,
+        () async {
+          final tf = find.byKey(const Key('page_title_field'));
+          if (tf.evaluate().isEmpty) return false;
+          return tester.widget<TextField>(tf).controller?.text ==
+              'DeepGrandchild';
+        },
+      );
+      await pumpUntil(
+        tester,
+        () async => find
+            .byKey(const Key('note_editor_textfield'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('top_back_btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('top_back_btn')));
+      await pumpUntil(
+        tester,
+        () async {
+          final tf = find.byKey(const Key('page_title_field'));
+          if (tf.evaluate().isEmpty) return false;
+          return tester.widget<TextField>(tf).controller?.text == 'OuterChild';
+        },
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('DeepGrandchild'), findsOneWidget);
+
+      // Pages with empty text & child pages open cleanly with NO stuck blank line.
+      expect(find.byKey(const Key('note_editor_textfield')), findsNothing);
+      expect(find.byKey(const Key('page_dots_menu')), findsOneWidget);
+
+      // Pressing Enter in the title creates a fresh writing line; Backspace
+      // deletes that empty line itself cleanly (does NOT jump back to title).
+      await tester.tap(find.byKey(const Key('page_title_field')));
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('note_editor_textfield')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('note_editor_textfield')));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('note_editor_textfield')), findsNothing);
+      final titleField = tester.widget<TextField>(
+        find.byKey(const Key('page_title_field')),
+      );
+      expect(titleField.focusNode!.hasFocus, isFalse);
+      expect(find.byKey(const Key('page_dots_menu')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    testWidgets(
+        'Clicking below a child image creates a new text line BELOW the image',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final pngBytes = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+      ]);
+
+      await tester.runAsync(() async {
+        final homeBlob = await storage.writeBytes(Uint8List(0));
+        final home = await db.vaultDao.createNote(
+          name: 'Home',
+          blobHash: homeBlob.hash,
+          sizeBytes: 0,
+        );
+        await db.vaultDao.setSetting('home_page_id', home.id);
+
+        final imgBlob = await storage.writeBytes(pngBytes);
+        await db.vaultDao.createFile(
+          name: 'shot.png',
+          parentId: home.id,
+          blobHash: imgBlob.hash,
+          sizeBytes: imgBlob.sizeBytes,
+          mimeType: 'image/png',
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () async => find.byType(Image).evaluate().isNotEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final imgBottomY = tester.getBottomLeft(find.byType(Image)).dy;
+
+      // Click empty space BELOW the image.
+      await tester.tapAt(Offset(640, imgBottomY + 60));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // The new text line is inserted at index 1 (BELOW the image at index 0),
+      // so the page now has exactly 2 TextFields: Title + new line below image.
+      final editorFields = find.byType(TextField);
+      expect(editorFields, findsNWidgets(2));
+      final newFieldTopY = tester.getTopLeft(editorFields.last).dy;
+      expect(newFieldTopY, greaterThan(imgBottomY));
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 10));

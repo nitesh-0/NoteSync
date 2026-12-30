@@ -3,26 +3,13 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/constants.dart';
-import '../../../core/storage/app_database.dart';
-import '../../../core/utils/file_utils.dart';
-import '../../delete_flow/delete_flow_ui.dart';
 import '../../pairing/widgets/pairing_settings_modal.dart';
 import '../../screenshots/widgets/temp_screenshots_drawer.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
-import 'vault_dialogs.dart';
 
-enum _TreeMenuAction {
-  newSubpage,
-  importFile,
-  rename,
-  move,
-  reEnableSync,
-  delete,
-}
-
-/// Pure Notion-style left sidebar — pages only, any page can nest sub-pages.
+/// Ultra-minimal Notion-style sidebar: navigation happens directly from Home
+/// through nested pages and top breadcrumbs.
 class FolderTreeSidebar extends ConsumerWidget {
   final VoidCallback? onItemActivated;
   final Future<void> Function()? onBeforeSelectItem;
@@ -38,7 +25,6 @@ class FolderTreeSidebar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.notion;
-    final itemsAsync = ref.watch(allItemsProvider);
     final homePageId = ref.watch(homePageIdProvider).value;
     final selectedItemId = ref.watch(selectedItemIdProvider);
     final selectedFolderId = ref.watch(selectedFolderIdProvider);
@@ -115,9 +101,9 @@ class FolderTreeSidebar extends ConsumerWidget {
             ),
           ),
 
-          // Primary Notion quick navigation rows (pages only — no folders!)
+          // Primary navigation (Home is the single top-level root!)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Column(
               children: [
                 _SidebarActionRow(
@@ -140,8 +126,10 @@ class FolderTreeSidebar extends ConsumerWidget {
                   label: 'New page',
                   onTap: () async {
                     await onBeforeSelectItem?.call();
+                    final String homeId =
+                        homePageId ?? await ref.read(homePageIdProvider.future);
                     if (!context.mounted) return;
-                    await _instantCreatePage(context, ref, null);
+                    await _instantCreatePage(context, ref, homeId);
                     onItemActivated?.call();
                   },
                 ),
@@ -156,77 +144,7 @@ class FolderTreeSidebar extends ConsumerWidget {
             ),
           ),
 
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 10, 4),
-            child: Text(
-              'PAGES',
-              style: NotionTheme.inter(
-                size: 11,
-                weight: FontWeight.w600,
-                letterSpacing: 0.5,
-                color: colors.textTertiary,
-                height: 1.2,
-              ),
-            ),
-          ),
-
-          Expanded(
-            child: itemsAsync.when(
-              loading: () => const Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-              error: (err, _) => Padding(
-                padding: const EdgeInsets.all(14),
-                child: Text(
-                  'Failed to load: $err',
-                  style: NotionTheme.inter(size: 13, color: colors.danger),
-                ),
-              ),
-              data: (allItems) {
-                final byParent = <String?, List<VaultItem>>{};
-                for (final item in allItems) {
-                  // Keep Home pinned at the top of the sidebar only.
-                  if (homePageId != null && item.id == homePageId) continue;
-                  byParent.putIfAbsent(item.parentId, () => []).add(item);
-                }
-                final rootChildren = byParent[null] ?? const <VaultItem>[];
-
-                if (rootChildren.isEmpty) {
-                  return Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-                    child: Text(
-                      'No pages yet',
-                      style: NotionTheme.inter(
-                        size: 13,
-                        color: colors.textTertiary,
-                      ),
-                    ),
-                  );
-                }
-
-                return ListView(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  children: [
-                    for (final item in rootChildren)
-                      _NotionTreeRow(
-                        item: item,
-                        depth: 0,
-                        byParent: byParent,
-                        allItems: allItems,
-                        onBeforeSelectItem: onBeforeSelectItem,
-                        onItemActivated: onItemActivated,
-                      ),
-                  ],
-                );
-              },
-            ),
-          ),
+          const Spacer(),
 
           // Quiet bottom utility bar
           Container(
@@ -253,12 +171,17 @@ class FolderTreeSidebar extends ConsumerWidget {
                       key: const Key('import_root_file_btn'),
                       borderRadius: BorderRadius.circular(6),
                       hoverColor: colors.surfaceHover,
-                      onTap: () => _handleImportFile(
-                        context,
-                        ref,
-                        null,
-                        onItemActivated: onItemActivated,
-                      ),
+                      onTap: () async {
+                        final String homeId = homePageId ??
+                            await ref.read(homePageIdProvider.future);
+                        if (!context.mounted) return;
+                        await _handleImportFile(
+                          context,
+                          ref,
+                          homeId,
+                          onItemActivated: onItemActivated,
+                        );
+                      },
                       child: Padding(
                         padding: const EdgeInsets.all(6),
                         child: Icon(
@@ -383,375 +306,17 @@ class _SidebarActionRowState extends State<_SidebarActionRow> {
   }
 }
 
-class _NotionTreeRow extends ConsumerStatefulWidget {
-  final VaultItem item;
-  final int depth;
-  final Map<String?, List<VaultItem>> byParent;
-  final List<VaultItem> allItems;
-  final Future<void> Function()? onBeforeSelectItem;
-  final VoidCallback? onItemActivated;
-
-  const _NotionTreeRow({
-    required this.item,
-    required this.depth,
-    required this.byParent,
-    required this.allItems,
-    required this.onBeforeSelectItem,
-    required this.onItemActivated,
-  });
-
-  @override
-  ConsumerState<_NotionTreeRow> createState() => _NotionTreeRowState();
-}
-
-class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.notion;
-    final item = widget.item;
-    final expanded = ref.watch(expandedFoldersProvider).contains(item.id);
-    final selectedItemId = ref.watch(selectedItemIdProvider);
-    final selectedFolderId = ref.watch(selectedFolderIdProvider);
-
-    final isFolder = item.type == ItemType.folder;
-    final isNote = item.type == ItemType.note;
-    final canNest = isFolder || isNote;
-    final isSelected = isFolder
-        ? selectedItemId == null && selectedFolderId == item.id
-        : selectedItemId == item.id;
-    final isLocalOnly = item.syncScope != SyncScope.both;
-    final children =
-        canNest ? (widget.byParent[item.id] ?? const <VaultItem>[]) : const <VaultItem>[];
-
-    final bg = isSelected
-        ? colors.surfaceSelected
-        : _hover
-            ? colors.surfaceHover
-            : Colors.transparent;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: Container(
-            height: 30,
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () async {
-                await widget.onBeforeSelectItem?.call();
-                if (isFolder) {
-                  ref.read(selectedFolderIdProvider.notifier).select(item.id);
-                  ref.read(selectedItemIdProvider.notifier).select(null);
-                  ref.read(expandedFoldersProvider.notifier).expand(item.id);
-                } else {
-                  ref
-                      .read(selectedFolderIdProvider.notifier)
-                      .select(item.parentId);
-                  ref.read(selectedItemIdProvider.notifier).select(item.id);
-                  widget.onItemActivated?.call();
-                }
-              },
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: 4.0 + widget.depth * 14.0,
-                  right: 2,
-                ),
-                child: Row(
-                  children: [
-                    if (canNest && children.isNotEmpty)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => ref
-                            .read(expandedFoldersProvider.notifier)
-                            .toggle(item.id),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 2,
-                            vertical: 4,
-                          ),
-                          child: Icon(
-                            expanded
-                                ? Icons.keyboard_arrow_down_rounded
-                                : Icons.keyboard_arrow_right_rounded,
-                            size: 16,
-                            color: colors.iconMuted,
-                          ),
-                        ),
-                      )
-                    else
-                      const SizedBox(width: 20),
-                    Icon(
-                      _iconForItem(item, expanded: expanded),
-                      size: 16,
-                      color: isSelected ? colors.textPrimary : colors.iconMuted,
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        displayPageTitle(item.name, isNote: isNote),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: NotionTheme.inter(
-                          size: 13.5,
-                          weight:
-                              isSelected ? FontWeight.w500 : FontWeight.w400,
-                          color: isSelected
-                              ? colors.textPrimary
-                              : colors.textSecondary,
-                          height: 1.2,
-                        ),
-                      ),
-                    ),
-                    if (isLocalOnly && !_hover)
-                      Tooltip(
-                        message: 'Local only',
-                        child: Container(
-                          width: 6,
-                          height: 6,
-                          margin: const EdgeInsets.only(right: 8),
-                          decoration: BoxDecoration(
-                            color: colors.textTertiary,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ),
-                    if (_hover || isSelected) ...[
-                      if (canNest)
-                        Tooltip(
-                          message: 'Add sub-page',
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(4),
-                            hoverColor: colors.borderStrong,
-                            onTap: () async {
-                              await widget.onBeforeSelectItem?.call();
-                              if (!context.mounted) return;
-                              await _instantCreatePage(context, ref, item.id);
-                              widget.onItemActivated?.call();
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.all(3),
-                              child: Icon(
-                                Icons.add_rounded,
-                                size: 15,
-                                color: colors.textSecondary,
-                              ),
-                            ),
-                          ),
-                        ),
-                      PopupMenuButton<_TreeMenuAction>(
-                        tooltip: 'More options',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 180),
-                        child: Padding(
-                          padding: const EdgeInsets.all(3),
-                          child: Icon(
-                            Icons.more_horiz_rounded,
-                            size: 15,
-                            color: colors.textSecondary,
-                          ),
-                        ),
-                        onSelected: (action) => _onMenuAction(
-                          context,
-                          ref,
-                          action,
-                          item,
-                          widget.allItems,
-                          onItemActivated: widget.onItemActivated,
-                        ),
-                        itemBuilder: (context) => [
-                          if (canNest) ...[
-                            const PopupMenuItem(
-                              value: _TreeMenuAction.newSubpage,
-                              child: _MenuRow(
-                                icon: Icons.article_outlined,
-                                label: 'New sub-page',
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: _TreeMenuAction.importFile,
-                              child: _MenuRow(
-                                icon: Icons.attach_file_rounded,
-                                label: 'Add file',
-                              ),
-                            ),
-                            const PopupMenuDivider(),
-                          ],
-                          const PopupMenuItem(
-                            value: _TreeMenuAction.rename,
-                            child: _MenuRow(
-                              icon: Icons.drive_file_rename_outline,
-                              label: 'Rename',
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: _TreeMenuAction.move,
-                            child: _MenuRow(
-                              icon: Icons.drive_file_move_outlined,
-                              label: 'Move to…',
-                            ),
-                          ),
-                          if (isLocalOnly)
-                            const PopupMenuItem(
-                              value: _TreeMenuAction.reEnableSync,
-                              child: _MenuRow(
-                                icon: Icons.sync_rounded,
-                                label: 'Re-enable sync',
-                              ),
-                            ),
-                          const PopupMenuDivider(),
-                          PopupMenuItem(
-                            value: _TreeMenuAction.delete,
-                            child: _MenuRow(
-                              icon: Icons.delete_outline_rounded,
-                              label: 'Delete…',
-                              color: colors.danger,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-        if (canNest && expanded && children.isNotEmpty)
-          for (final child in children)
-            _NotionTreeRow(
-              item: child,
-              depth: widget.depth + 1,
-              byParent: widget.byParent,
-              allItems: widget.allItems,
-              onBeforeSelectItem: widget.onBeforeSelectItem,
-              onItemActivated: widget.onItemActivated,
-            ),
-      ],
-    );
-  }
-
-  IconData _iconForItem(VaultItem item, {required bool expanded}) {
-    if (item.type == ItemType.folder) {
-      return expanded ? Icons.folder_open_outlined : Icons.folder_outlined;
-    }
-    if (item.type == ItemType.note) return Icons.article_outlined;
-    if (isImageMimeType(item.mimeType)) return Icons.image_outlined;
-    if (isPdfMimeType(item.mimeType)) return Icons.picture_as_pdf_outlined;
-    return Icons.insert_drive_file_outlined;
-  }
-}
-
-class _MenuRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color? color;
-  const _MenuRow({required this.icon, required this.label, this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.notion;
-    final fg = color ?? colors.textPrimary;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: color ?? colors.textSecondary),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: NotionTheme.inter(size: 13.5, color: fg),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-Future<void> _onMenuAction(
-  BuildContext context,
-  WidgetRef ref,
-  _TreeMenuAction action,
-  VaultItem item,
-  List<VaultItem> allItems, {
-  VoidCallback? onItemActivated,
-}) async {
-  switch (action) {
-    case _TreeMenuAction.newSubpage:
-      await _instantCreatePage(context, ref, item.id);
-      onItemActivated?.call();
-    case _TreeMenuAction.importFile:
-      await _handleImportFile(
-        context,
-        ref,
-        item.id,
-        onItemActivated: onItemActivated,
-      );
-    case _TreeMenuAction.rename:
-      final newName = await showNameInputDialog(
-        context,
-        title: 'Rename',
-        label: 'Name',
-        initialValue: displayPageTitle(
-          item.name,
-          isNote: item.type == ItemType.note,
-        ),
-        confirmLabel: 'Rename',
-      );
-      if (newName == null || newName == item.name) return;
-      try {
-        await ref.read(vaultServiceProvider).renameItem(item.id, newName);
-      } catch (e) {
-        if (context.mounted) _showError(context, e);
-      }
-    case _TreeMenuAction.move:
-      final destination = await showMoveItemDialog(
-        context,
-        item: item,
-        allItems: allItems,
-      );
-      if (destination == null || destination.folderId == item.parentId) return;
-      try {
-        await ref
-            .read(vaultServiceProvider)
-            .moveItem(item.id, destination.folderId);
-        if (destination.folderId != null) {
-          ref
-              .read(expandedFoldersProvider.notifier)
-              .expand(destination.folderId!);
-        }
-      } catch (e) {
-        if (context.mounted) _showError(context, e);
-      }
-    case _TreeMenuAction.reEnableSync:
-      await triggerReEnableSync(context, ref, item);
-    case _TreeMenuAction.delete:
-      await triggerThreeWayDelete(context, ref, item);
-  }
-}
-
 Future<void> _instantCreatePage(
   BuildContext context,
   WidgetRef ref,
-  String? parentId,
+  String parentId,
 ) async {
   try {
     final page = await ref
         .read(vaultServiceProvider)
         .createUntitledPage(parentId: parentId);
-    if (parentId != null) {
-      ref.read(expandedFoldersProvider.notifier).expand(parentId);
-    }
     ref.read(autoFocusTitleItemIdProvider.notifier).request(page.id);
-    ref.read(selectedFolderIdProvider.notifier).select(parentId);
+    ref.read(selectedFolderIdProvider.notifier).select(null);
     ref.read(selectedItemIdProvider.notifier).select(page.id);
   } catch (e) {
     if (context.mounted) _showError(context, e);
@@ -761,7 +326,7 @@ Future<void> _instantCreatePage(
 Future<void> _handleImportFile(
   BuildContext context,
   WidgetRef ref,
-  String? parentId, {
+  String parentId, {
   VoidCallback? onItemActivated,
 }) async {
   try {
@@ -769,10 +334,7 @@ Future<void> _handleImportFile(
         .read(fileImportServiceProvider)
         .pickAndImportFile(parentId: parentId);
     if (imported == null) return;
-    if (parentId != null) {
-      ref.read(expandedFoldersProvider.notifier).expand(parentId);
-    }
-    ref.read(selectedFolderIdProvider.notifier).select(parentId);
+    ref.read(selectedFolderIdProvider.notifier).select(null);
     ref.read(selectedItemIdProvider.notifier).select(imported.id);
     onItemActivated?.call();
   } catch (e) {

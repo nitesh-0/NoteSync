@@ -4,6 +4,7 @@ enum PageBlockType {
   text,
   heading1,
   heading2,
+  heading3,
   bullet,
   todo,
   callout,
@@ -142,6 +143,13 @@ class PageDocument {
         continue;
       }
 
+      if (line.startsWith('### ')) {
+        blocks.add(
+          PageBlock.create(PageBlockType.heading3, text: line.substring(4)),
+        );
+        continue;
+      }
+
       if (line.startsWith('## ')) {
         blocks.add(
           PageBlock.create(PageBlockType.heading2, text: line.substring(3)),
@@ -192,6 +200,8 @@ class PageDocument {
           lines.add('# ${block.text}');
         case PageBlockType.heading2:
           lines.add('## ${block.text}');
+        case PageBlockType.heading3:
+          lines.add('### ${block.text}');
         case PageBlockType.bullet:
           lines.add('- ${block.text}');
         case PageBlockType.todo:

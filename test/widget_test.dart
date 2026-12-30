@@ -60,7 +60,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('LocalVault'), findsWidgets);
-    expect(find.text('PAGES'), findsOneWidget);
+    expect(find.text('PAGES'), findsNothing);
+    expect(find.text('Home'), findsWidgets);
     expect(find.text('Offline'), findsOneWidget);
     expect(find.byIcon(Icons.apps_rounded), findsOneWidget);
     // Home is directly editable AND New folder is gone from the UI.

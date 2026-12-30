@@ -46,24 +46,40 @@ class VaultService {
   }
 
   /// Returns the persistent root Home page (creating it on first open so Home
-  /// is a real editable Notion page just like every other page).
+  /// is the single top-level root page in LocalVault). Also adopts any legacy
+  /// root-level pages/files (excluding `/Screenshots`) under `Home` so nothing
+  /// floats outside the Home hierarchy.
   Future<VaultItem> ensureHomePage() async {
+    VaultItem? home;
     final existingId = await dao.getSetting('home_page_id');
     if (existingId != null && existingId.isNotEmpty) {
       final item = await dao.getItemById(existingId);
-      if (item != null && item.isDeleted == 0) return item;
+      if (item != null && item.isDeleted == 0) {
+        home = item;
+      }
     }
 
-    final bytes = Uint8List.fromList(const []);
-    final result = await blobStorage.writeBytes(bytes);
-    final home = await dao.createNote(
-      name: 'Home',
-      parentId: null,
-      blobHash: result.hash,
-      sizeBytes: result.sizeBytes,
-      mimeType: 'text/plain',
-    );
-    await dao.setSetting('home_page_id', home.id);
+    if (home == null) {
+      final bytes = Uint8List.fromList(const []);
+      final result = await blobStorage.writeBytes(bytes);
+      home = await dao.createNote(
+        name: 'Home',
+        parentId: null,
+        blobHash: result.hash,
+        sizeBytes: result.sizeBytes,
+        mimeType: 'text/plain',
+      );
+      await dao.setSetting('home_page_id', home.id);
+    }
+
+    // Ensure every other root-level page/file starts inside Home.
+    final rootItems = await dao.getChildren(null);
+    for (final item in rootItems) {
+      if (item.id == home.id) continue;
+      if (item.type == 'folder' && item.name == 'Screenshots') continue;
+      await dao.moveItem(item.id, home.id);
+    }
+
     return home;
   }
 

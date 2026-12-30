@@ -5,17 +5,22 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
 import '../../../core/utils/file_utils.dart';
+import '../../delete_flow/delete_flow_ui.dart';
 import '../../sync/sync_providers.dart';
 import '../models/page_document.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
+import '../vault_service.dart';
+import 'vault_dialogs.dart';
 
 enum _InsertChoice {
   text,
   heading1,
   heading2,
+  heading3,
   bullet,
   todo,
   callout,
@@ -50,8 +55,10 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
   final Map<String, TextEditingController> _controllers = {};
   final Map<String, FocusNode> _focusNodes = {};
+  final Map<String, LayerLink> _layerLinks = {};
+  OverlayEntry? _toolbarOverlay;
   List<PageBlock> _blocks = [];
-  late final _vaultService = ref.read(vaultServiceProvider);
+  late final VaultService _vaultService;
 
   Timer? _saveTimer;
   Timer? _titleTimer;
@@ -63,12 +70,15 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
   String? _lastSavedBlobHash;
   String? _lastSavedTitle;
   String? _hoveredBlockId;
+  String? _focusedBlockId;
+  String? _selectedRangeBlockId;
   String? _slashMenuBlockId;
   int _loadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
+    _vaultService = ref.read(vaultServiceProvider);
     _loadItem(widget.item);
   }
 
@@ -97,6 +107,7 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
   @override
   void dispose() {
+    _removeToolbarOverlay();
     _saveTimer?.cancel();
     _titleTimer?.cancel();
     if (!_isLoading && _loadError == null && _activeItemId != null) {
@@ -117,6 +128,7 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
   }
 
   void _disposeBlockControllers() {
+    _removeToolbarOverlay();
     for (final c in _controllers.values) {
       c.dispose();
     }
@@ -125,17 +137,137 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     }
     _controllers.clear();
     _focusNodes.clear();
+    _layerLinks.clear();
+  }
+
+  LayerLink _layerLinkFor(String blockId) {
+    return _layerLinks.putIfAbsent(blockId, LayerLink.new);
+  }
+
+  void _removeToolbarOverlay() {
+    _toolbarOverlay?.remove();
+    _toolbarOverlay = null;
+  }
+
+  void _syncToolbarOverlay() {
+    final blockId = _selectedRangeBlockId;
+    if (!mounted || blockId == null) {
+      _removeToolbarOverlay();
+      return;
+    }
+
+    final index = _blocks.indexWhere((b) => b.id == blockId);
+    if (index == -1) {
+      _removeToolbarOverlay();
+      return;
+    }
+
+    final block = _blocks[index];
+    if (block.type == PageBlockType.divider ||
+        block.type == PageBlockType.image ||
+        block.type == PageBlockType.file) {
+      _removeToolbarOverlay();
+      return;
+    }
+
+    final link = _layerLinkFor(blockId);
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    if (_toolbarOverlay != null) {
+      _toolbarOverlay!.markNeedsBuild();
+      return;
+    }
+
+    _toolbarOverlay = OverlayEntry(
+      builder: (overlayContext) {
+        final activeBlockId = _selectedRangeBlockId;
+        if (activeBlockId == null || !mounted) {
+          return const SizedBox.shrink();
+        }
+        final activeIdx = _blocks.indexWhere((b) => b.id == activeBlockId);
+        if (activeIdx == -1) return const SizedBox.shrink();
+        final activeBlock = _blocks[activeIdx];
+        final activeLink = _layerLinkFor(activeBlockId);
+
+        return Positioned(
+          child: CompositedTransformFollower(
+            link: activeLink,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.topLeft,
+            followerAnchor: Alignment.bottomLeft,
+            offset: const Offset(0, -6),
+            child: Align(
+              alignment: Alignment.bottomLeft,
+              child: TextFieldTapRegion(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: _SelectionFormatToolbar(
+                      activeType: activeBlock.type,
+                      onTurnInto: (newType) {
+                        final currentText = _controllers[activeBlock.id]?.text ??
+                            activeBlock.text;
+                        _convertBlock(activeIdx, newType, currentText);
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    // Keep parameter referenced cleanly.
+    assert(link == _layerLinkFor(blockId));
+    overlay.insert(_toolbarOverlay!);
   }
 
   TextEditingController _controllerFor(PageBlock block) {
-    return _controllers.putIfAbsent(
-      block.id,
-      () => TextEditingController(text: block.text),
-    );
+    return _controllers.putIfAbsent(block.id, () {
+      final ctrl = TextEditingController(text: block.text);
+      ctrl.addListener(() => _onSelectionChanged(block.id, ctrl));
+      return ctrl;
+    });
   }
 
   FocusNode _focusFor(PageBlock block) {
-    return _focusNodes.putIfAbsent(block.id, FocusNode.new);
+    return _focusNodes.putIfAbsent(block.id, () {
+      final fn = FocusNode();
+      fn.addListener(() {
+        if (!mounted) return;
+        if (fn.hasFocus) {
+          if (_focusedBlockId != block.id) {
+            setState(() => _focusedBlockId = block.id);
+          }
+        } else {
+          if (_selectedRangeBlockId == block.id) {
+            _selectedRangeBlockId = null;
+            _removeToolbarOverlay();
+          }
+        }
+      });
+      return fn;
+    });
+  }
+
+  void _onSelectionChanged(String blockId, TextEditingController ctrl) {
+    if (!mounted) return;
+    final hasRange = ctrl.selection.isValid && !ctrl.selection.isCollapsed;
+    if (hasRange) {
+      final changed = _selectedRangeBlockId != blockId;
+      _selectedRangeBlockId = blockId;
+      if (changed || _toolbarOverlay == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncToolbarOverlay();
+        });
+      }
+    } else if (_selectedRangeBlockId == blockId) {
+      _selectedRangeBlockId = null;
+      _removeToolbarOverlay();
+    }
   }
 
   Future<void> _loadItem(VaultItem item) async {
@@ -153,11 +285,39 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     _setSaveState(PageSaveState.saved);
 
     try {
+      final allItemsNow = await ref.read(vaultDaoProvider).getAllItems();
       final text = await ref.read(vaultServiceProvider).loadNoteContent(item);
       if (!mounted || gen != _loadGeneration) return;
 
       _disposeBlockControllers();
-      final parsed = PageDocument.parse(text);
+      final hasChildren = allItemsNow.any((e) => e.parentId == item.id);
+      final parsed = (text.isEmpty && hasChildren)
+          ? <PageBlock>[]
+          : PageDocument.parse(text);
+
+      // Ensure any child image attached to this page (e.g. from an earlier
+      // import) lives inside `_blocks` so clicking below it always inserts a
+      // new line directly BELOW the image — never above it.
+      final embeddedIds = {
+        for (final b in parsed)
+          if (b.refItemId != null && b.refItemId!.isNotEmpty) b.refItemId!,
+      };
+      for (final child in allItemsNow) {
+        if (child.parentId == item.id &&
+            child.type == ItemType.file &&
+            isImageMimeType(child.mimeType) &&
+            !embeddedIds.contains(child.id)) {
+          parsed.add(
+            PageBlock.create(
+              PageBlockType.image,
+              refItemId: child.id,
+              refName: child.name,
+            ),
+          );
+          embeddedIds.add(child.id);
+        }
+      }
+
       for (final block in parsed) {
         _controllerFor(block);
         _focusFor(block);
@@ -279,6 +439,10 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
     // Smooth Notion-like auto-formatting shortcuts (no mode switch!).
     if (block.type == PageBlockType.text) {
+      if (value.startsWith('### ')) {
+        _convertBlock(index, PageBlockType.heading3, value.substring(4));
+        return;
+      }
       if (value.startsWith('## ')) {
         _convertBlock(index, PageBlockType.heading2, value.substring(3));
         return;
@@ -329,6 +493,7 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
       _blocks[index] = block.copyWith(type: type, text: newText);
       _slashMenuBlockId = null;
     });
+    _toolbarOverlay?.markNeedsBuild();
     _focusFor(block).requestFocus();
     _scheduleContentSave();
   }
@@ -351,28 +516,35 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
   void _removeBlockAt(int index) {
     final removed = _blocks[index];
+    final hadPrev = index > 0;
     setState(() {
       _blocks.removeAt(index);
-      if (_blocks.isEmpty) {
-        final blank = PageBlock.create(PageBlockType.text);
-        _blocks.add(blank);
-        _controllerFor(blank);
-        _focusFor(blank).requestFocus();
-      } else {
-        final prevIndex = (index - 1).clamp(0, _blocks.length - 1);
-        final prev = _blocks[prevIndex];
-        if (prev.type != PageBlockType.divider &&
-            prev.type != PageBlockType.image &&
-            prev.type != PageBlockType.file) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _focusFor(prev).requestFocus();
-          });
-        }
-      }
       _slashMenuBlockId = null;
+      if (_focusedBlockId == removed.id) _focusedBlockId = null;
     });
     _controllers.remove(removed.id)?.dispose();
     _focusNodes.remove(removed.id)?.dispose();
+    _layerLinks.remove(removed.id);
+    if (_selectedRangeBlockId == removed.id) {
+      _selectedRangeBlockId = null;
+      _removeToolbarOverlay();
+    }
+
+    if (hadPrev && _blocks.isNotEmpty) {
+      final prevIndex = (index - 1).clamp(0, _blocks.length - 1);
+      final prev = _blocks[prevIndex];
+      if (prev.type != PageBlockType.divider &&
+          prev.type != PageBlockType.image &&
+          prev.type != PageBlockType.file) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _focusFor(prev).requestFocus();
+        });
+      }
+    } else {
+      // Deleted the very first/only line — simply release focus cleanly
+      // without jumping up to the title or leaving a stuck blank line.
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
     _scheduleContentSave();
   }
 
@@ -414,6 +586,7 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
       _InsertChoice.text => PageBlockType.text,
       _InsertChoice.heading1 => PageBlockType.heading1,
       _InsertChoice.heading2 => PageBlockType.heading2,
+      _InsertChoice.heading3 => PageBlockType.heading3,
       _InsertChoice.bullet => PageBlockType.bullet,
       _InsertChoice.todo => PageBlockType.todo,
       _InsertChoice.callout => PageBlockType.callout,
@@ -495,19 +668,16 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     }
 
     final last = _blocks.last;
-    if (last.type == PageBlockType.text ||
-        last.type == PageBlockType.heading1 ||
-        last.type == PageBlockType.heading2 ||
-        last.type == PageBlockType.bullet ||
-        last.type == PageBlockType.todo ||
-        last.type == PageBlockType.callout) {
-      final fn = _focusFor(last);
-      final ctrl = _controllerFor(last);
-      fn.requestFocus();
-      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-    } else {
-      _insertBlockAfter(_blocks.length - 1, PageBlock.create(PageBlockType.text));
+    final lastText = _controllers[last.id]?.text ?? last.text;
+    // If the last block is already an empty plain text line, just focus it.
+    if (last.type == PageBlockType.text && lastText.isEmpty) {
+      _focusFor(last).requestFocus();
+      return;
     }
+
+    // Otherwise create a brand new blank line right below it (including below
+    // any image, file, divider, or written line!) and focus it.
+    _insertBlockAfter(_blocks.length - 1, PageBlock.create(PageBlockType.text));
   }
 
   @override
@@ -515,6 +685,15 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     final colors = context.notion;
     final allItems = ref.watch(allItemsProvider).value ?? const <VaultItem>[];
     final itemsById = {for (final i in allItems) i.id: i};
+    final embeddedIds = {
+      for (final b in _blocks)
+        if (b.refItemId != null && b.refItemId!.isNotEmpty) b.refItemId!,
+    };
+    // Only show direct immediate children of THIS page (never grandchildren,
+    // and never duplicate files already embedded inline on a line).
+    final directChildren = allItems
+        .where((e) => e.parentId == widget.item.id && !embeddedIds.contains(e.id))
+        .toList();
 
     if (_isLoading) {
       return ColoredBox(
@@ -566,37 +745,68 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // Big Notion page title — edits live, zero modal popups!
-                      Padding(
-                        padding: const EdgeInsets.only(left: 38),
-                        child: TextField(
-                          key: const Key('page_title_field'),
-                          controller: _titleController,
-                          focusNode: _titleFocus,
-                          onChanged: _onTitleChanged,
-                          onSubmitted: (_) => _focusFirstBlock(),
-                          maxLines: null,
-                          style: NotionTheme.inter(
-                            size: 38,
-                            weight: FontWeight.w700,
-                            height: 1.18,
-                            letterSpacing: -0.85,
-                            color: colors.textPrimary,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 38,
+                            child: _blocks.isEmpty
+                                ? PopupMenuButton<_InsertChoice>(
+                                    key: const Key('page_dots_menu'),
+                                    tooltip: 'Add',
+                                    padding: EdgeInsets.zero,
+                                    constraints:
+                                        const BoxConstraints(minWidth: 215),
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(4),
+                                        child: Icon(
+                                          Icons.apps_rounded,
+                                          size: 17,
+                                          color: colors.textTertiary,
+                                        ),
+                                      ),
+                                    ),
+                                    onSelected: (choice) =>
+                                        _handleInsertChoice(-1, choice),
+                                    itemBuilder: (_) =>
+                                        _buildInsertMenuItems(colors),
+                                  )
+                                : const SizedBox.shrink(),
                           ),
-                          cursorColor: colors.accent,
-                          decoration: InputDecoration(
-                            hintText: 'Untitled',
-                            hintStyle: NotionTheme.inter(
-                              size: 38,
-                              weight: FontWeight.w700,
-                              height: 1.18,
-                              letterSpacing: -0.85,
-                              color: colors.textTertiary,
+                          Expanded(
+                            child: TextField(
+                              key: const Key('page_title_field'),
+                              controller: _titleController,
+                              focusNode: _titleFocus,
+                              onChanged: _onTitleChanged,
+                              onSubmitted: (_) => _focusFirstBlock(),
+                              maxLines: null,
+                              style: NotionTheme.inter(
+                                size: 38,
+                                weight: FontWeight.w700,
+                                height: 1.18,
+                                letterSpacing: -0.85,
+                                color: colors.textPrimary,
+                              ),
+                              cursorColor: colors.accent,
+                              decoration: InputDecoration(
+                                hintText: 'Untitled',
+                                hintStyle: NotionTheme.inter(
+                                  size: 38,
+                                  weight: FontWeight.w700,
+                                  height: 1.18,
+                                  letterSpacing: -0.85,
+                                  color: colors.textTertiary,
+                                ),
+                                border: InputBorder.none,
+                                isCollapsed: true,
+                                contentPadding: EdgeInsets.zero,
+                              ),
                             ),
-                            border: InputBorder.none,
-                            isCollapsed: true,
-                            contentPadding: EdgeInsets.zero,
                           ),
-                        ),
+                        ],
                       ),
                       const SizedBox(height: 18),
 
@@ -615,27 +825,32 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
                           ),
                       ],
 
-                      // Nested sub-pages created inside THIS page
-                      if (allItems.any((e) => e.parentId == widget.item.id)) ...[
+                      // Direct immediate sub-pages created inside THIS page only
+                      if (directChildren.isNotEmpty) ...[
                         const SizedBox(height: 20),
-                        for (final child
-                            in allItems.where((e) => e.parentId == widget.item.id))
-                          _NestedChildPageRow(
-                            item: child,
-                            onTap: () async {
-                              await flushPendingSave();
-                              ref
-                                  .read(selectedFolderIdProvider.notifier)
-                                  .select(
-                                    child.type == 'folder' ? child.id : null,
-                                  );
-                              ref
-                                  .read(selectedItemIdProvider.notifier)
-                                  .select(
-                                    child.type == 'folder' ? null : child.id,
-                                  );
-                            },
-                          ),
+                        // Direct immediate sub-pages/files (images are already
+                        // inside `_blocks` so clicking below an image always
+                        // inserts a new line right below it).
+                        for (final child in directChildren)
+                          if (!(child.type == ItemType.file &&
+                              isImageMimeType(child.mimeType)))
+                            _NestedChildPageRow(
+                              item: child,
+                              allItems: allItems,
+                              onTap: () async {
+                                await flushPendingSave();
+                                ref
+                                    .read(selectedFolderIdProvider.notifier)
+                                    .select(
+                                      child.type == 'folder' ? child.id : null,
+                                    );
+                                ref
+                                    .read(selectedItemIdProvider.notifier)
+                                    .select(
+                                      child.type == 'folder' ? null : child.id,
+                                    );
+                              },
+                            ),
                       ],
 
                       // Clickable writing runway below the last block
@@ -657,7 +872,10 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
   void _focusFirstBlock() {
     unawaited(_flushTitleSave());
-    if (_blocks.isEmpty) return;
+    if (_blocks.isEmpty) {
+      _insertBlockAfter(-1, PageBlock.create(PageBlockType.text));
+      return;
+    }
     final first = _blocks.first;
     if (first.type != PageBlockType.divider &&
         first.type != PageBlockType.image &&
@@ -686,6 +904,11 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
           block: block,
           referencedItem:
               block.refItemId != null ? itemsById[block.refItemId!] : null,
+          onOpenNested: (fileItem) async {
+            await flushPendingSave();
+            ref.read(selectedFolderIdProvider.notifier).select(null);
+            ref.read(selectedItemIdProvider.notifier).select(fileItem.id);
+          },
           onRemove: () => _removeBlockAt(index),
         );
       case PageBlockType.file:
@@ -693,6 +916,11 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
           block: block,
           referencedItem:
               block.refItemId != null ? itemsById[block.refItemId!] : null,
+          onOpenNested: (fileItem) async {
+            await flushPendingSave();
+            ref.read(selectedFolderIdProvider.notifier).select(null);
+            ref.read(selectedItemIdProvider.notifier).select(fileItem.id);
+          },
           onRemove: () => _removeBlockAt(index),
         );
       case PageBlockType.todo:
@@ -790,6 +1018,22 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
             hint: 'Heading 2',
           ),
         );
+      case PageBlockType.heading3:
+        content = Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 2),
+          child: _buildEditableBlock(
+            index: index,
+            block: block,
+            style: NotionTheme.inter(
+              size: 17,
+              weight: FontWeight.w600,
+              height: 1.4,
+              letterSpacing: -0.1,
+              color: colors.textPrimary,
+            ),
+            hint: 'Heading 3',
+          ),
+        );
       case PageBlockType.callout:
         content = Container(
           margin: const EdgeInsets.symmetric(vertical: 6),
@@ -831,6 +1075,13 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
         );
     }
 
+    final isEmptyFocusedText = block.type == PageBlockType.text &&
+        (_controllers[block.id]?.text ?? block.text).isEmpty &&
+        _focusedBlockId == block.id;
+    // Hide the 9-dots handle while actively writing text; show it cleanly on
+    // hover or on a focused empty line.
+    final showDots = isHovered || isEmptyFocusedText;
+
     return MouseRegion(
       onEnter: (_) => setState(() => _hoveredBlockId = block.id),
       onExit: (_) {
@@ -843,19 +1094,19 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Clean 9-dots handle on the left (always subtly visible on first line or on hover)
+            // Clean 9-dots handle (hidden while writing, appears on hover or empty line)
             SizedBox(
               width: 38,
               child: Padding(
                 padding: const EdgeInsets.only(top: 3),
                 child: AnimatedOpacity(
-                  opacity: (isHovered || index == 0) ? (isHovered ? 1.0 : 0.35) : 0.0,
+                  opacity: showDots ? 1.0 : 0.0,
                   duration: const Duration(milliseconds: 110),
                   child: PopupMenuButton<_InsertChoice>(
                     key: index == 0 ? const Key('page_dots_menu') : null,
-                    tooltip: 'Add',
+                    tooltip: 'Turn into / Insert',
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 210),
+                    constraints: const BoxConstraints(minWidth: 215),
                     child: MouseRegion(
                       cursor: SystemMouseCursors.click,
                       child: Padding(
@@ -863,14 +1114,20 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
                         child: Icon(
                           Icons.apps_rounded,
                           size: 17,
-                          color: isHovered
+                          color: (isHovered || _focusedBlockId == block.id)
                               ? colors.textPrimary
                               : colors.textTertiary,
                         ),
                       ),
                     ),
-                    onSelected: (choice) =>
-                        _handleInsertChoice(index, choice),
+                    onSelected: (choice) => _handleInsertChoice(
+                      index,
+                      choice,
+                      replaceEmpty: (choice == _InsertChoice.image ||
+                              choice == _InsertChoice.file) ||
+                          (_blocks[index].type == PageBlockType.text &&
+                              _blocks[index].text.isEmpty),
+                    ),
                     itemBuilder: (_) => [
                       ..._buildInsertMenuItems(colors),
                       if (_blocks.length > 1) ...[
@@ -915,7 +1172,12 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
                 ),
               ),
             ),
-            Expanded(child: content),
+            Expanded(
+              child: CompositedTransformTarget(
+                link: _layerLinkFor(block.id),
+                child: content,
+              ),
+            ),
           ],
         ),
       ),
@@ -942,11 +1204,22 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
             onKeyEvent: (node, event) {
               if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
-              // Backspace on empty block removes it cleanly (Notion behavior).
+              // Backspace on any empty block deletes that line cleanly —
+              // never forces a stuck blank line or jumps to the upper level.
               if (event.logicalKey == LogicalKeyboardKey.backspace &&
-                  controller.text.isEmpty &&
-                  _blocks.length > 1) {
+                  controller.text.isEmpty) {
                 _removeBlockAt(index);
+                return KeyEventResult.handled;
+              }
+
+              // ArrowUp on line 0 moves cursor smoothly to the page title.
+              if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                  index == 0 &&
+                  controller.selection.baseOffset <= 0) {
+                _titleFocus.requestFocus();
+                _titleController.selection = TextSelection.collapsed(
+                  offset: _titleController.text.length,
+                );
                 return KeyEventResult.handled;
               }
 
@@ -1019,6 +1292,10 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
         child: _InsertOptionRow(Icons.text_fields_rounded, 'Heading 2'),
       ),
       PopupMenuItem(
+        value: _InsertChoice.heading3,
+        child: _InsertOptionRow(Icons.text_decrease_rounded, 'Heading 3'),
+      ),
+      PopupMenuItem(
         value: _InsertChoice.bullet,
         child: _InsertOptionRow(Icons.format_list_bulleted_rounded, 'Bullet list'),
       ),
@@ -1084,6 +1361,7 @@ class _SlashCommandMenu extends StatelessWidget {
       (_InsertChoice.text, Icons.notes_rounded, 'Text', 'Plain free-form paragraph'),
       (_InsertChoice.heading1, Icons.title_rounded, 'Heading 1', 'Large section heading'),
       (_InsertChoice.heading2, Icons.text_fields_rounded, 'Heading 2', 'Medium section heading'),
+      (_InsertChoice.heading3, Icons.text_decrease_rounded, 'Heading 3', 'Small section heading'),
       (_InsertChoice.bullet, Icons.format_list_bulleted_rounded, 'Bullet list', 'Simple bulleted list'),
       (_InsertChoice.todo, Icons.check_box_outlined, 'To-do list', 'Track tasks with checkboxes'),
       (_InsertChoice.callout, Icons.lightbulb_outline_rounded, 'Callout', 'Make writing stand out'),
@@ -1189,11 +1467,13 @@ class _SlashCommandMenu extends StatelessWidget {
 class _EmbeddedImageBlock extends ConsumerStatefulWidget {
   final PageBlock block;
   final VaultItem? referencedItem;
+  final Future<void> Function(VaultItem item) onOpenNested;
   final VoidCallback onRemove;
 
   const _EmbeddedImageBlock({
     required this.block,
     required this.referencedItem,
+    required this.onOpenNested,
     required this.onRemove,
   });
 
@@ -1252,78 +1532,75 @@ class _EmbeddedImageBlockState extends ConsumerState<_EmbeddedImageBlock> {
       onExit: (_) => setState(() => _hover = false),
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Stack(
           children: [
-            Stack(
-              children: [
-                GestureDetector(
-                  onTap: () => _openLightbox(context, imageFile!, item.name),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.file(
-                      imageFile,
-                      fit: BoxFit.contain,
-                      width: double.infinity,
-                      errorBuilder: (_, _, _) => Container(
-                        height: 120,
-                        color: colors.calloutBg,
-                        alignment: Alignment.center,
-                        child: const Text('Unable to decode image'),
-                      ),
-                    ),
+            GestureDetector(
+              onTap: () => _openLightbox(context, imageFile!, item.name),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.file(
+                  imageFile,
+                  fit: BoxFit.contain,
+                  width: double.infinity,
+                  errorBuilder: (_, _, _) => Container(
+                    height: 120,
+                    color: colors.calloutBg,
+                    alignment: Alignment.center,
+                    child: const Text('Unable to decode image'),
                   ),
                 ),
-                if (_hover)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'View full size',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.fullscreen_rounded,
-                                size: 17, color: Colors.white),
-                            onPressed: () =>
-                                _openLightbox(context, imageFile!, item.name),
-                          ),
-                          IconButton(
-                            tooltip: 'Open externally',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.open_in_new_rounded,
-                                size: 16, color: Colors.white),
-                            onPressed: () => ref
-                                .read(openExternalCallbackProvider)(item),
-                          ),
-                          IconButton(
-                            tooltip: 'Remove from page',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.close_rounded,
-                                size: 16, color: Colors.white),
-                            onPressed: widget.onRemove,
-                          ),
-                        ],
-                      ),
-                    ),
+              ),
+            ),
+            if (_hover)
+              Positioned(
+                top: 8,
+                right: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
                   ),
-              ],
-            ),
-            const SizedBox(height: 5),
-            Text(
-              '${item.name} • ${formatBytes(item.sizeBytes)}',
-              style: NotionTheme.inter(size: 12, color: colors.textTertiary),
-            ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Open as nested page',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.article_outlined,
+                            size: 16, color: Colors.white),
+                        onPressed: () => widget.onOpenNested(item),
+                      ),
+                      IconButton(
+                        tooltip: 'View full size',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.fullscreen_rounded,
+                            size: 17, color: Colors.white),
+                        onPressed: () =>
+                            _openLightbox(context, imageFile!, item.name),
+                      ),
+                      IconButton(
+                        tooltip: 'Open externally',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.open_in_new_rounded,
+                            size: 16, color: Colors.white),
+                        onPressed: () =>
+                            ref.read(openExternalCallbackProvider)(item),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove from page',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close_rounded,
+                            size: 16, color: Colors.white),
+                        onPressed: widget.onRemove,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -1376,11 +1653,13 @@ class _EmbeddedImageBlockState extends ConsumerState<_EmbeddedImageBlock> {
 class _EmbeddedFileBlock extends ConsumerStatefulWidget {
   final PageBlock block;
   final VaultItem? referencedItem;
+  final Future<void> Function(VaultItem item) onOpenNested;
   final VoidCallback onRemove;
 
   const _EmbeddedFileBlock({
     required this.block,
     required this.referencedItem,
+    required this.onOpenNested,
     required this.onRemove,
   });
 
@@ -1402,17 +1681,7 @@ class _EmbeddedFileBlockState extends ConsumerState<_EmbeddedFileBlock> {
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
-        onTap: item == null
-            ? null
-            : () async {
-                final err =
-                    await ref.read(openExternalCallbackProvider)(item);
-                if (err != null && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(err)),
-                  );
-                }
-              },
+        onTap: item == null ? null : () => widget.onOpenNested(item),
         child: Container(
           margin: const EdgeInsets.symmetric(vertical: 6),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
@@ -1511,28 +1780,32 @@ class _MiniIconBtn extends StatelessWidget {
   }
 }
 
-class _NestedChildPageRow extends StatefulWidget {
+class _NestedChildPageRow extends ConsumerStatefulWidget {
   final VaultItem item;
+  final List<VaultItem> allItems;
   final VoidCallback onTap;
 
   const _NestedChildPageRow({
     required this.item,
+    required this.allItems,
     required this.onTap,
   });
 
   @override
-  State<_NestedChildPageRow> createState() => _NestedChildPageRowState();
+  ConsumerState<_NestedChildPageRow> createState() =>
+      _NestedChildPageRowState();
 }
 
-class _NestedChildPageRowState extends State<_NestedChildPageRow> {
+class _NestedChildPageRowState extends ConsumerState<_NestedChildPageRow> {
   bool _hover = false;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.notion;
     final item = widget.item;
-    final isNote = item.type == 'note';
-    final isFolder = item.type == 'folder';
+    final isNote = item.type == ItemType.note;
+    final isFolder = item.type == ItemType.folder;
+    final isLocalOnly = item.syncScope != SyncScope.both;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1541,8 +1814,9 @@ class _NestedChildPageRowState extends State<_NestedChildPageRow> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
-          margin: const EdgeInsets.only(left: 38, top: 1, bottom: 1),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          // 30px margin + 8px horizontal padding = 38px (exact vertical alignment with title & text!)
+          margin: const EdgeInsets.only(left: 30, top: 1, bottom: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: BoxDecoration(
             color: _hover ? colors.surfaceHover : Colors.transparent,
             borderRadius: BorderRadius.circular(6),
@@ -1575,9 +1849,168 @@ class _NestedChildPageRowState extends State<_NestedChildPageRow> {
                   ),
                 ),
               ),
+              if (isLocalOnly && !_hover)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(
+                    'Local',
+                    style: NotionTheme.inter(
+                      size: 11.5,
+                      color: colors.textTertiary,
+                    ),
+                  ),
+                ),
+              AnimatedOpacity(
+                opacity: _hover ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 110),
+                child: PopupMenuButton<String>(
+                  tooltip: 'More options',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 165),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: Icon(
+                        Icons.more_horiz_rounded,
+                        size: 16,
+                        color: colors.textSecondary,
+                      ),
+                    ),
+                  ),
+                  onSelected: (action) async {
+                    if (action == 'rename') {
+                      final newName = await showNameInputDialog(
+                        context,
+                        title: 'Rename',
+                        label: 'Name',
+                        initialValue: displayPageTitle(item.name, isNote: isNote),
+                        confirmLabel: 'Rename',
+                      );
+                      if (newName == null || newName == item.name) return;
+                      await ref
+                          .read(vaultServiceProvider)
+                          .renameItem(item.id, newName);
+                    } else if (action == 'move') {
+                      final dest = await showMoveItemDialog(
+                        context,
+                        item: item,
+                        allItems: widget.allItems,
+                      );
+                      if (dest == null || dest.folderId == item.parentId) return;
+                      await ref
+                          .read(vaultServiceProvider)
+                          .moveItem(item.id, dest.folderId);
+                    } else if (action == 'sync') {
+                      await triggerReEnableSync(context, ref, item);
+                    } else if (action == 'delete') {
+                      await triggerThreeWayDelete(context, ref, item);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                    const PopupMenuItem(value: 'move', child: Text('Move to…')),
+                    if (isLocalOnly)
+                      const PopupMenuItem(
+                        value: 'sync',
+                        child: Text('Re-enable sync'),
+                      ),
+                    const PopupMenuDivider(),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Text(
+                        'Delete…',
+                        style: TextStyle(color: colors.danger),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Floating Notion-style selection toolbar appearing above any block with an
+/// active text selection so the user can turn a sentence into H1/H2/H3/list/etc.
+class _SelectionFormatToolbar extends StatelessWidget {
+  final PageBlockType activeType;
+  final void Function(PageBlockType type) onTurnInto;
+
+  const _SelectionFormatToolbar({
+    required this.activeType,
+    required this.onTurnInto,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.notion;
+    final options = const [
+      (PageBlockType.text, 'Text'),
+      (PageBlockType.heading1, 'H1'),
+      (PageBlockType.heading2, 'H2'),
+      (PageBlockType.heading3, 'H3'),
+      (PageBlockType.bullet, '• List'),
+      (PageBlockType.todo, '☐ To-do'),
+      (PageBlockType.callout, 'Callout'),
+    ];
+
+    return Container(
+      key: const Key('selection_format_toolbar'),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.canvas,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.borderStrong),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.14),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final opt in options)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: Key('turn_into_${opt.$1.name}'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => onTurnInto(opt.$1),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: activeType == opt.$1
+                        ? colors.accentSoft
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    opt.$2,
+                    style: NotionTheme.inter(
+                      size: 12,
+                      weight: activeType == opt.$1
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: activeType == opt.$1
+                          ? colors.accent
+                          : colors.textPrimary,
+                      height: 1.15,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

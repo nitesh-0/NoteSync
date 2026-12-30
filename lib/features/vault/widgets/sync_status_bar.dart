@@ -63,9 +63,33 @@ class VaultTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
     final homePageId = ref.watch(homePageIdProvider).value;
 
     final rawTarget = selectedItemId ?? selectedFolderId;
-    final crumbs = (rawTarget != null && rawTarget == homePageId)
+    final fullCrumbs = (rawTarget != null && rawTarget == homePageId)
         ? const <VaultItem>[]
         : buildBreadcrumbPath(items, rawTarget);
+    // Avoid duplicating "LocalVault / Home / ..." when nested under Home.
+    final crumbs = (fullCrumbs.isNotEmpty &&
+            homePageId != null &&
+            fullCrumbs.first.id == homePageId)
+        ? fullCrumbs.sublist(1)
+        : fullCrumbs;
+
+    Future<void> goBackOneLevel() async {
+      await onBeforeSync?.call();
+      if (crumbs.length >= 2) {
+        final parent = crumbs[crumbs.length - 2];
+        if (parent.type == ItemType.folder) {
+          ref.read(selectedFolderIdProvider.notifier).select(parent.id);
+          ref.read(selectedItemIdProvider.notifier).select(null);
+          ref.read(expandedFoldersProvider.notifier).expand(parent.id);
+        } else {
+          ref.read(selectedFolderIdProvider.notifier).select(null);
+          ref.read(selectedItemIdProvider.notifier).select(parent.id);
+        }
+      } else {
+        ref.read(selectedFolderIdProvider.notifier).select(null);
+        ref.read(selectedItemIdProvider.notifier).select(homePageId);
+      }
+    }
 
     final baseStatusLabel = !syncEnabled
         ? 'Sync Paused'
@@ -107,13 +131,25 @@ class VaultTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
               onPressed: isWideLayout ? onToggleSidebar : onOpenDrawer,
             ),
           if (!isWideLayout || !sidebarVisible) const SizedBox(width: 4),
+          if (crumbs.isNotEmpty) ...[
+            _GhostIconButton(
+              key: const Key('top_back_btn'),
+              tooltip: crumbs.length >= 2
+                  ? 'Back to ${displayPageTitle(crumbs[crumbs.length - 2].name, isNote: crumbs[crumbs.length - 2].type == ItemType.note)}'
+                  : 'Back to Home',
+              icon: Icons.arrow_back_rounded,
+              size: 16,
+              onPressed: goBackOneLevel,
+            ),
+            const SizedBox(width: 2),
+          ],
           Expanded(
             child: _BreadcrumbStrip(
               crumbs: crumbs,
               onSelectRoot: () async {
                 await onBeforeSync?.call();
                 ref.read(selectedFolderIdProvider.notifier).select(null);
-                ref.read(selectedItemIdProvider.notifier).select(null);
+                ref.read(selectedItemIdProvider.notifier).select(homePageId);
               },
               onSelectCrumb: (item) async {
                 await onBeforeSync?.call();
@@ -122,6 +158,7 @@ class VaultTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
                   ref.read(selectedItemIdProvider.notifier).select(null);
                   ref.read(expandedFoldersProvider.notifier).expand(item.id);
                 } else {
+                  ref.read(selectedFolderIdProvider.notifier).select(null);
                   ref.read(selectedItemIdProvider.notifier).select(item.id);
                 }
               },

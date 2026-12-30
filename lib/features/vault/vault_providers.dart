@@ -70,6 +70,12 @@ final deviceRoleProvider = FutureProvider<String>((ref) {
   return ref.watch(vaultDaoProvider).getDeviceRole();
 });
 
+/// Ensures the persistent editable Home page exists and exposes it reactively.
+final homePageIdProvider = FutureProvider<String>((ref) async {
+  final home = await ref.watch(vaultServiceProvider).ensureHomePage();
+  return home.id;
+});
+
 /// Reactive list of all non-deleted items in the vault.
 final allItemsProvider = StreamProvider<List<VaultItem>>((ref) {
   final db = ref.watch(appDatabaseProvider);

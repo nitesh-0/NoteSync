@@ -168,12 +168,12 @@ class VaultDao extends DatabaseAccessor<AppDatabase> with _$VaultDaoMixin {
     final parent = await getItemById(parentId);
     if (parent == null || parent.isDeleted == 1) {
       throw InvalidVaultOperationException(
-        'Parent folder "$parentId" does not exist or is deleted.',
+        'Parent "$parentId" does not exist or is deleted.',
       );
     }
-    if (parent.type != ItemType.folder) {
+    if (parent.type != ItemType.folder && parent.type != ItemType.note) {
       throw InvalidVaultOperationException(
-        'Parent item "$parentId" is not a folder.',
+        'Parent item "$parentId" cannot contain nested items.',
       );
     }
   }
@@ -459,11 +459,13 @@ class VaultDao extends DatabaseAccessor<AppDatabase> with _$VaultDaoMixin {
       }
       await _assertValidParent(newParentId);
 
-      if (newParentId != null && existing.type == ItemType.folder) {
+      if (newParentId != null &&
+          (existing.type == ItemType.folder ||
+              existing.type == ItemType.note)) {
         final subtree = await getSubtreeIds(id, includeDeleted: true);
         if (subtree.contains(newParentId)) {
           throw InvalidVaultOperationException(
-            'Cannot move a folder into one of its own descendants.',
+            'Cannot move an item into one of its own nested pages.',
           );
         }
       }

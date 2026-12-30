@@ -223,6 +223,13 @@ Free-form thoughts anywhere on the page.
           child: const LocalVaultApp(),
         ),
       );
+      await pumpUntil(
+        tester,
+        () async => find
+            .byKey(const Key('note_editor_textfield'))
+            .evaluate()
+            .isNotEmpty,
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('Offline'), findsOneWidget);
@@ -241,7 +248,7 @@ Free-form thoughts anywhere on the page.
     });
 
     testWidgets(
-        'Inline folder + page creation, live title rename & 800ms free-text autosave',
+        'Home is editable; nested sub-page created via 9-dots handle & autosaves',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -259,31 +266,6 @@ Free-form thoughts anywhere on the page.
           child: const LocalVaultApp(),
         ),
       );
-      await tester.pumpAndSettle();
-
-      // Create folder inline from the centered Home directory (no modal dialog).
-      await tester.tap(find.byKey(const Key('dir_new_folder_btn')));
-      await pumpUntil(
-        tester,
-        () async => find
-            .byKey(const Key('folder_title_field'))
-            .evaluate()
-            .isNotEmpty,
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(
-        find.byKey(const Key('folder_title_field')),
-        'Engineering',
-      );
-      await tester.pump(const Duration(milliseconds: 650));
-      await pumpUntil(tester, () async {
-        final items = await db.vaultDao.getAllItems();
-        return items.any((e) => e.name == 'Engineering');
-      });
-
-      // Create a new free-text page inline inside Engineering (no modal dialog).
-      await tester.tap(find.byKey(const Key('dir_new_page_btn')));
       await pumpUntil(
         tester,
         () async => find
@@ -293,7 +275,39 @@ Free-form thoughts anywhere on the page.
       );
       await tester.pumpAndSettle();
 
-      // Rename page inline via the big H1 title field.
+      // Confirm New folder button is removed.
+      expect(find.text('New folder'), findsNothing);
+
+      // Write directly on Home page!
+      await tester.enterText(
+        find.byKey(const Key('note_editor_textfield')),
+        'Welcome to my Home page.',
+      );
+      await tester.pump(const Duration(milliseconds: 950));
+      await pumpUntil(tester, () async {
+        final items = await db.vaultDao.getAllItems();
+        final home = items.where((e) => e.name == 'Home').firstOrNull;
+        return home != null && home.version >= 2;
+      });
+
+      // Open 9-dots menu on Home and create a nested sub-page inside Home.
+      await tester.tap(find.byKey(const Key('page_dots_menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('dots_action_page')));
+      await pumpUntil(tester, () async {
+        final items = await db.vaultDao.getAllItems();
+        return items.any((e) => e.name == 'Untitled');
+      });
+      await pumpUntil(
+        tester,
+        () async => find
+            .byKey(const Key('page_title_field'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      // Rename sub-page inline via big H1 title and write free text.
       await tester.enterText(
         find.byKey(const Key('page_title_field')),
         'Architecture Notes',
@@ -311,14 +325,19 @@ Free-form thoughts anywhere on the page.
       });
       await tester.pumpAndSettle();
 
-      final savedText = await tester.runAsync(() async {
+      final verification = await tester.runAsync(() async {
         final items = await db.vaultDao.getAllItems();
-        final page =
-            items.firstWhere((e) => e.name == 'Architecture Notes');
-        expect(page.parentId, isNotNull);
-        return storage.readBlobText(page.blobHash!);
+        final home = items.firstWhere((e) => e.name == 'Home');
+        final page = items.firstWhere((e) => e.name == 'Architecture Notes');
+        return (
+          parentMatchesHome: page.parentId == home.id,
+          homeText: await storage.readBlobText(home.blobHash!),
+          subText: await storage.readBlobText(page.blobHash!),
+        );
       });
-      expect(savedText, 'Pure offline-first free writing.');
+      expect(verification!.parentMatchesHome, isTrue);
+      expect(verification.homeText, 'Welcome to my Home page.');
+      expect(verification.subText, 'Pure offline-first free writing.');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 10));
@@ -341,6 +360,13 @@ Free-form thoughts anywhere on the page.
           ],
           child: const LocalVaultApp(),
         ),
+      );
+      await pumpUntil(
+        tester,
+        () async => find
+            .byKey(const Key('note_editor_textfield'))
+            .evaluate()
+            .isNotEmpty,
       );
       await tester.pumpAndSettle();
 

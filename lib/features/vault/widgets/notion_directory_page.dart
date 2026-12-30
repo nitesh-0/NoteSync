@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
@@ -14,9 +14,13 @@ import 'vault_dialogs.dart';
 
 enum _DirRowAction { rename, move, reEnableSync, delete }
 
-/// Centered Notion-style workspace / folder directory page.
-/// Displays the editable folder title, inline creation triggers, and sub-pages
-/// right in the middle of the canvas.
+enum _CanvasAction { page, folder, image, file }
+
+/// Pure, minimal Notion-style blank canvas for Home and every folder.
+///
+/// No toolbar buttons, no jargon, no empty-state clutter. Clicking or hovering
+/// anywhere on the canvas reveals a clean 9-dots handle on the left with
+/// smooth actions (Page, Folder, Image, File).
 class NotionDirectoryPage extends ConsumerStatefulWidget {
   final List<VaultItem> allItems;
   final VaultItem? folder;
@@ -40,6 +44,16 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
   String? _lastSavedTitle;
   late final _vaultService = ref.read(vaultServiceProvider);
 
+  /// Vertical offset (relative to the canvas stack) where the 9-dots handle
+  /// appears after a click or hover.
+  double? _activeY;
+  bool _isPinned = false;
+  bool _menuOpen = false;
+  double _lastTapGlobalY = 0;
+
+  final GlobalKey _canvasKey = GlobalKey();
+  final GlobalKey _dotsKey = GlobalKey();
+
   @override
   void initState() {
     super.initState();
@@ -52,6 +66,10 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
     if (oldWidget.folder?.id != widget.folder?.id) {
       unawaited(_flushTitle());
       _syncFromWidget();
+      setState(() {
+        _activeY = null;
+        _isPinned = false;
+      });
     } else if (widget.folder != null &&
         widget.folder!.name != _lastSavedTitle &&
         !_titleFocus.hasFocus) {
@@ -79,7 +97,9 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
         ref.read(autoFocusTitleItemIdProvider) == folder.id) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _activeFolderId != folder.id) return;
-        ref.read(autoFocusTitleItemIdProvider.notifier).clearIfMatches(folder.id);
+        ref
+            .read(autoFocusTitleItemIdProvider.notifier)
+            .clearIfMatches(folder.id);
         _titleFocus.requestFocus();
         _titleController.selection = TextSelection(
           baseOffset: 0,
@@ -106,39 +126,64 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
     _lastSavedTitle = trimmed;
     try {
       await _vaultService.renameItem(folderId, trimmed);
-    } catch (_) {
-      // Keep UI responsive; next edit will retry.
+    } catch (_) {}
+  }
+
+  double _toLocalY(double globalY) {
+    final box = _canvasKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return 60;
+    final local = box.globalToLocal(Offset(0, globalY)).dy;
+    return local.clamp(12.0, (box.size.height - 44).clamp(12.0, 2000.0));
+  }
+
+  void _handleCanvasTap(TapUpDetails details) {
+    _lastTapGlobalY = details.globalPosition.dy;
+    final y = _toLocalY(details.globalPosition.dy);
+    setState(() {
+      _activeY = y - 14;
+      _isPinned = true;
+    });
+  }
+
+  void _handleCanvasHover(PointerEvent event) {
+    if (_menuOpen || _isPinned) return;
+    final y = _toLocalY(event.position.dy);
+    if (_activeY == null || (y - 14 - _activeY!).abs() > 4) {
+      setState(() => _activeY = y - 14);
     }
   }
 
-  Future<void> _createPage() async {
+  Future<void> _handleAction(_CanvasAction action) async {
     await _flushTitle();
-    final page = await ref
-        .read(vaultServiceProvider)
-        .createUntitledPage(parentId: widget.folder?.id);
-    if (widget.folder != null) {
-      ref.read(expandedFoldersProvider.notifier).expand(widget.folder!.id);
+    switch (action) {
+      case _CanvasAction.page:
+        final page = await ref
+            .read(vaultServiceProvider)
+            .createUntitledPage(parentId: widget.folder?.id);
+        if (widget.folder != null) {
+          ref.read(expandedFoldersProvider.notifier).expand(widget.folder!.id);
+        }
+        ref.read(autoFocusTitleItemIdProvider.notifier).request(page.id);
+        ref.read(selectedFolderIdProvider.notifier).select(widget.folder?.id);
+        ref.read(selectedItemIdProvider.notifier).select(page.id);
+      case _CanvasAction.folder:
+        final folder = await ref
+            .read(vaultServiceProvider)
+            .createUntitledFolder(parentId: widget.folder?.id);
+        if (widget.folder != null) {
+          ref.read(expandedFoldersProvider.notifier).expand(widget.folder!.id);
+        }
+        ref.read(autoFocusTitleItemIdProvider.notifier).request(folder.id);
+        ref.read(selectedFolderIdProvider.notifier).select(folder.id);
+        ref.read(selectedItemIdProvider.notifier).select(null);
+      case _CanvasAction.image:
+        await _importFile(imagesOnly: true);
+      case _CanvasAction.file:
+        await _importFile(imagesOnly: false);
     }
-    ref.read(autoFocusTitleItemIdProvider.notifier).request(page.id);
-    ref.read(selectedFolderIdProvider.notifier).select(widget.folder?.id);
-    ref.read(selectedItemIdProvider.notifier).select(page.id);
   }
 
-  Future<void> _createFolder() async {
-    await _flushTitle();
-    final folder = await ref
-        .read(vaultServiceProvider)
-        .createUntitledFolder(parentId: widget.folder?.id);
-    if (widget.folder != null) {
-      ref.read(expandedFoldersProvider.notifier).expand(widget.folder!.id);
-    }
-    ref.read(autoFocusTitleItemIdProvider.notifier).request(folder.id);
-    ref.read(selectedFolderIdProvider.notifier).select(folder.id);
-    ref.read(selectedItemIdProvider.notifier).select(null);
-  }
-
-  Future<void> _importFile({bool imagesOnly = false}) async {
-    await _flushTitle();
+  Future<void> _importFile({required bool imagesOnly}) async {
     try {
       final importer = ref.read(fileImportServiceProvider);
       final imported = imagesOnly
@@ -153,10 +198,82 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Import failed: $e')),
+          SnackBar(content: Text('Could not import: $e')),
         );
       }
     }
+  }
+
+  Future<void> _openDotsMenu() async {
+    final renderBox = _dotsKey.currentContext?.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (renderBox == null || overlay == null) return;
+
+    final offset = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
+    final position = RelativeRect.fromLTRB(
+      offset.dx,
+      offset.dy + renderBox.size.height + 6,
+      overlay.size.width - offset.dx - 220,
+      overlay.size.height - offset.dy,
+    );
+
+    setState(() => _menuOpen = true);
+    final colors = context.notion;
+    final choice = await showMenu<_CanvasAction>(
+      context: context,
+      position: position,
+      elevation: 8,
+      color: colors.canvas,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: colors.borderStrong),
+      ),
+      items: const [
+        PopupMenuItem(
+          key: Key('dots_action_page'),
+          value: _CanvasAction.page,
+          height: 38,
+          child: _CanvasMenuRow(icon: Icons.article_outlined, label: 'New page'),
+        ),
+        PopupMenuItem(
+          key: Key('dots_action_folder'),
+          value: _CanvasAction.folder,
+          height: 38,
+          child: _CanvasMenuRow(
+            icon: Icons.create_new_folder_outlined,
+            label: 'New folder',
+          ),
+        ),
+        PopupMenuDivider(height: 8),
+        PopupMenuItem(
+          key: Key('dots_action_image'),
+          value: _CanvasAction.image,
+          height: 38,
+          child: _CanvasMenuRow(
+            icon: Icons.image_outlined,
+            label: 'Add image',
+          ),
+        ),
+        PopupMenuItem(
+          key: Key('dots_action_file'),
+          value: _CanvasAction.file,
+          height: 38,
+          child: _CanvasMenuRow(
+            icon: Icons.attach_file_rounded,
+            label: 'Add file',
+          ),
+        ),
+      ],
+    );
+    if (mounted) {
+      setState(() => _menuOpen = false);
+    }
+    if (choice != null) {
+      await _handleAction(choice);
+    }
+    // Keep cursor coordinate referenced to avoid unused warning.
+    assert(_lastTapGlobalY >= 0);
   }
 
   @override
@@ -171,188 +288,151 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
       color: colors.canvas,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final horizontalPadding = constraints.maxWidth > 900 ? 64.0 : 24.0;
-          return SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              horizontalPadding,
-              56,
-              horizontalPadding,
-              96,
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Subtle page icon marker
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: colors.calloutBg,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: colors.border),
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          folder == null
-                              ? Icons.menu_book_outlined
-                              : Icons.folder_outlined,
-                          size: 24,
-                          color: colors.textSecondary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
+          final horizontalPadding = constraints.maxWidth > 900 ? 56.0 : 18.0;
+          final minHeight = constraints.maxHeight;
+          // Show 9-dots softly at title/first line until user hovers/clicks elsewhere.
+          final handleY = _activeY ?? (folder == null ? 132.0 : 132.0);
 
-                    // Big Notion title right in the center of the screen
-                    if (folder == null) ...[
-                      Text(
-                        'LocalVault',
-                        style: NotionTheme.inter(
-                          size: 38,
-                          weight: FontWeight.w700,
-                          height: 1.15,
-                          letterSpacing: -0.9,
-                          color: colors.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Private, offline-first pages and files — synced cleanly over your local network.',
-                        style: NotionTheme.inter(
-                          size: 15,
-                          weight: FontWeight.w400,
-                          height: 1.5,
-                          color: colors.textSecondary,
-                        ),
-                      ),
-                    ] else
-                      TextField(
-                        key: const Key('folder_title_field'),
-                        controller: _titleController,
-                        focusNode: _titleFocus,
-                        onChanged: _onTitleChanged,
-                        onSubmitted: (_) => unawaited(_flushTitle()),
-                        style: NotionTheme.inter(
-                          size: 38,
-                          weight: FontWeight.w700,
-                          height: 1.15,
-                          letterSpacing: -0.9,
-                          color: colors.textPrimary,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: 'Untitled folder',
-                          hintStyle: NotionTheme.inter(
-                            size: 38,
-                            weight: FontWeight.w700,
-                            height: 1.15,
-                            letterSpacing: -0.9,
-                            color: colors.textTertiary,
+          return MouseRegion(
+            onHover: _handleCanvasHover,
+            onExit: (_) {
+              if (!_menuOpen && !_isPinned) {
+                setState(() => _activeY = null);
+              }
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTapUp: _handleCanvasTap,
+              child: SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: minHeight),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 760),
+                      child: Stack(
+                        key: _canvasKey,
+                        children: [
+                          // Main clean Notion column
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              horizontalPadding + 36,
+                              64,
+                              horizontalPadding,
+                              120,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (folder == null)
+                                  Text(
+                                    'LocalVault',
+                                    style: NotionTheme.inter(
+                                      size: 40,
+                                      weight: FontWeight.w700,
+                                      height: 1.15,
+                                      letterSpacing: -0.9,
+                                      color: colors.textPrimary,
+                                    ),
+                                  )
+                                else
+                                  TextField(
+                                    key: const Key('folder_title_field'),
+                                    controller: _titleController,
+                                    focusNode: _titleFocus,
+                                    onChanged: _onTitleChanged,
+                                    onSubmitted: (_) =>
+                                        unawaited(_flushTitle()),
+                                    style: NotionTheme.inter(
+                                      size: 40,
+                                      weight: FontWeight.w700,
+                                      height: 1.15,
+                                      letterSpacing: -0.9,
+                                      color: colors.textPrimary,
+                                    ),
+                                    cursorColor: colors.accent,
+                                    decoration: InputDecoration(
+                                      hintText: 'Untitled',
+                                      hintStyle: NotionTheme.inter(
+                                        size: 40,
+                                        weight: FontWeight.w700,
+                                        height: 1.15,
+                                        letterSpacing: -0.9,
+                                        color: colors.textTertiary,
+                                      ),
+                                      border: InputBorder.none,
+                                      isCollapsed: true,
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                                if (children.isNotEmpty) ...[
+                                  const SizedBox(height: 28),
+                                  for (final item in children)
+                                    _DirectoryRow(
+                                      item: item,
+                                      allItems: widget.allItems,
+                                      onTap: () async {
+                                        await _flushTitle();
+                                        if (item.type == ItemType.folder) {
+                                          ref
+                                              .read(
+                                                expandedFoldersProvider.notifier,
+                                              )
+                                              .expand(item.id);
+                                          ref
+                                              .read(
+                                                selectedFolderIdProvider
+                                                    .notifier,
+                                              )
+                                              .select(item.id);
+                                          ref
+                                              .read(
+                                                selectedItemIdProvider.notifier,
+                                              )
+                                              .select(null);
+                                        } else {
+                                          ref
+                                              .read(
+                                                selectedFolderIdProvider
+                                                    .notifier,
+                                              )
+                                              .select(item.parentId);
+                                          ref
+                                              .read(
+                                                selectedItemIdProvider.notifier,
+                                              )
+                                              .select(item.id);
+                                        }
+                                      },
+                                    ),
+                                ],
+                                // Clean blank writing space — click anywhere to place 9-dots handle
+                                const SizedBox(height: 360),
+                              ],
+                            ),
                           ),
-                          border: InputBorder.none,
-                          isCollapsed: true,
-                          contentPadding: EdgeInsets.zero,
-                        ),
+
+                          // Floating 9-dots handle on the left of wherever user clicks/hovers
+                          AnimatedPositioned(
+                            duration: const Duration(milliseconds: 90),
+                            curve: Curves.easeOutCubic,
+                            left: horizontalPadding - 2,
+                            top: handleY,
+                            child: AnimatedOpacity(
+                              opacity: (_activeY != null || _menuOpen || _isPinned)
+                                  ? 1.0
+                                  : 0.32,
+                              duration: const Duration(milliseconds: 140),
+                              child: _NineDotsHandle(
+                                key: _dotsKey,
+                                isActive: _menuOpen,
+                                onTap: _openDotsMenu,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-
-                    const SizedBox(height: 22),
-
-                    // Inline Notion ghost action chips
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _InlineChipButton(
-                          key: const Key('dir_new_page_btn'),
-                          icon: Icons.add_rounded,
-                          label: 'New page',
-                          onTap: _createPage,
-                        ),
-                        _InlineChipButton(
-                          key: const Key('dir_new_folder_btn'),
-                          icon: Icons.create_new_folder_outlined,
-                          label: 'New folder',
-                          onTap: _createFolder,
-                        ),
-                        _InlineChipButton(
-                          key: const Key('dir_import_image_btn'),
-                          icon: Icons.image_outlined,
-                          label: 'Import image',
-                          onTap: () => _importFile(imagesOnly: true),
-                        ),
-                        _InlineChipButton(
-                          key: const Key('dir_import_file_btn'),
-                          icon: Icons.attach_file_rounded,
-                          label: 'Import file',
-                          onTap: () => _importFile(imagesOnly: false),
-                        ),
-                      ],
                     ),
-
-                    const SizedBox(height: 28),
-                    Divider(color: colors.border, height: 1),
-                    const SizedBox(height: 8),
-
-                    if (children.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 44),
-                        child: Column(
-                          children: [
-                            Text(
-                              folder == null
-                                  ? 'Start writing your first page'
-                                  : 'This folder is empty',
-                              style: NotionTheme.inter(
-                                size: 15,
-                                weight: FontWeight.w500,
-                                color: colors.textSecondary,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'Click "New page" above to open a blank free-text canvas, or import an image or file.',
-                              textAlign: TextAlign.center,
-                              style: NotionTheme.inter(
-                                size: 13.5,
-                                color: colors.textTertiary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else ...[
-                      for (final item in children)
-                        _DirectoryRow(
-                          item: item,
-                          allItems: widget.allItems,
-                          onTap: () async {
-                            await _flushTitle();
-                            if (item.type == ItemType.folder) {
-                              ref
-                                  .read(expandedFoldersProvider.notifier)
-                                  .expand(item.id);
-                              ref
-                                  .read(selectedFolderIdProvider.notifier)
-                                  .select(item.id);
-                              ref
-                                  .read(selectedItemIdProvider.notifier)
-                                  .select(null);
-                            } else {
-                              ref
-                                  .read(selectedFolderIdProvider.notifier)
-                                  .select(item.parentId);
-                              ref
-                                  .read(selectedItemIdProvider.notifier)
-                                  .select(item.id);
-                            }
-                          },
-                        ),
-                    ],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -363,59 +443,83 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
   }
 }
 
-class _InlineChipButton extends StatefulWidget {
-  final IconData icon;
-  final String label;
+class _NineDotsHandle extends StatefulWidget {
+  final bool isActive;
   final VoidCallback onTap;
 
-  const _InlineChipButton({
+  const _NineDotsHandle({
     super.key,
-    required this.icon,
-    required this.label,
+    required this.isActive,
     required this.onTap,
   });
 
   @override
-  State<_InlineChipButton> createState() => _InlineChipButtonState();
+  State<_NineDotsHandle> createState() => _NineDotsHandleState();
 }
 
-class _InlineChipButtonState extends State<_InlineChipButton> {
+class _NineDotsHandleState extends State<_NineDotsHandle> {
   bool _hover = false;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.notion;
+    final highlighted = _hover || widget.isActive;
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6.5),
-          decoration: BoxDecoration(
-            color: _hover ? colors.surfaceHover : colors.calloutBg,
-            borderRadius: BorderRadius.circular(7),
-            border: Border.all(
-              color: _hover ? colors.borderStrong : colors.border,
+      child: Tooltip(
+        message: 'Add',
+        waitDuration: const Duration(milliseconds: 400),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 28,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: highlighted ? colors.surfaceHover : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(
+              Icons.apps_rounded,
+              size: 18,
+              color: highlighted ? colors.textPrimary : colors.textTertiary,
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(widget.icon, size: 15, color: colors.textSecondary),
-              const SizedBox(width: 6),
-              Text(
-                widget.label,
-                style: NotionTheme.inter(
-                  size: 13,
-                  weight: FontWeight.w500,
-                  color: colors.textPrimary,
-                  height: 1.15,
-                ),
-              ),
-            ],
-          ),
         ),
+      ),
+    );
+  }
+}
+
+class _CanvasMenuRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _CanvasMenuRow({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.notion;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Row(
+        children: [
+          Icon(icon, size: 17, color: colors.textSecondary),
+          const SizedBox(width: 11),
+          Text(
+            label,
+            style: NotionTheme.inter(
+              size: 13.5,
+              weight: FontWeight.w500,
+              color: colors.textPrimary,
+              height: 1.2,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -457,111 +561,87 @@ class _DirectoryRowState extends ConsumerState<_DirectoryRow> {
     }
 
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
           margin: const EdgeInsets.symmetric(vertical: 1.5),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           decoration: BoxDecoration(
             color: _hover ? colors.surfaceHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(7),
           ),
           child: Row(
             children: [
               if (thumbFile != null)
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
+                  borderRadius: BorderRadius.circular(4),
                   child: Image.file(
                     thumbFile,
-                    width: 28,
-                    height: 28,
+                    width: 24,
+                    height: 24,
                     fit: BoxFit.cover,
                     errorBuilder: (_, _, _) => Icon(
                       Icons.image_outlined,
-                      size: 19,
+                      size: 18,
                       color: colors.iconMuted,
                     ),
                   ),
                 )
               else
-                Container(
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: _hover ? colors.canvas : colors.calloutBg,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Icon(
-                    isFolder
-                        ? Icons.folder_outlined
-                        : isNote
-                            ? Icons.article_outlined
-                            : isPdfMimeType(item.mimeType)
-                                ? Icons.picture_as_pdf_outlined
-                                : Icons.insert_drive_file_outlined,
-                    size: 17,
-                    color: colors.textSecondary,
-                  ),
+                Icon(
+                  isFolder
+                      ? Icons.folder_outlined
+                      : isNote
+                          ? Icons.article_outlined
+                          : isPdfMimeType(item.mimeType)
+                              ? Icons.picture_as_pdf_outlined
+                              : Icons.insert_drive_file_outlined,
+                  size: 18,
+                  color: colors.iconMuted,
                 ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 11),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      displayPageTitle(item.name, isNote: isNote),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: NotionTheme.inter(
-                        size: 14.5,
-                        weight: FontWeight.w500,
-                        color: colors.textPrimary,
-                        height: 1.25,
-                      ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      isFolder
-                          ? 'Folder • ${formatUpdatedAt(item.updatedAt)}'
-                          : isNote
-                              ? 'Page • ${formatUpdatedAt(item.updatedAt)}'
-                              : '${formatBytes(item.sizeBytes)} • ${formatUpdatedAt(item.updatedAt)}',
-                      style: NotionTheme.inter(
-                        size: 12,
-                        color: colors.textTertiary,
-                        height: 1.2,
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  displayPageTitle(item.name, isNote: isNote),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NotionTheme.inter(
+                    size: 14.5,
+                    weight: FontWeight.w500,
+                    color: colors.textPrimary,
+                    height: 1.25,
+                  ),
                 ),
               ),
               if (isLocalOnly)
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: Text(
-                    'Local only',
+                    'Local',
                     style: NotionTheme.inter(
                       size: 11.5,
-                      weight: FontWeight.w500,
                       color: colors.textTertiary,
                     ),
                   ),
                 ),
               AnimatedOpacity(
                 opacity: _hover ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 120),
+                duration: const Duration(milliseconds: 110),
                 child: PopupMenuButton<_DirRowAction>(
                   tooltip: 'More options',
                   padding: EdgeInsets.zero,
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(
-                      Icons.more_horiz_rounded,
-                      size: 18,
-                      color: colors.textSecondary,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.more_horiz_rounded,
+                        size: 17,
+                        color: colors.textSecondary,
+                      ),
                     ),
                   ),
                   onSelected: (action) async {

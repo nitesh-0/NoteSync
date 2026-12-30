@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/storage/app_database.dart';
 import '../../../core/utils/file_utils.dart';
+import '../../sync/sync_providers.dart';
 import '../models/page_document.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
@@ -259,6 +260,7 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
       _lastSavedSerialized = serialized;
       _lastSavedBlobHash = updated.blobHash;
       _setSaveState(stillLatest ? PageSaveState.saved : PageSaveState.unsaved);
+      ref.read(syncSchedulerProvider).scheduleDebouncedSync();
     } catch (_) {
       if (!mounted || _activeItemId != itemId) return;
       _setSaveState(PageSaveState.error);
@@ -397,15 +399,13 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
 
     if (choice == _InsertChoice.subpage) {
       await flushPendingSave();
+      // Sub-page nested directly inside THIS page (Notion page-only hierarchy!).
       final page = await ref
           .read(vaultServiceProvider)
-          .createUntitledPage(parentId: widget.item.parentId);
-      if (widget.item.parentId != null) {
-        ref
-            .read(expandedFoldersProvider.notifier)
-            .expand(widget.item.parentId!);
-      }
+          .createUntitledPage(parentId: widget.item.id);
+      ref.read(expandedFoldersProvider.notifier).expand(widget.item.id);
       ref.read(autoFocusTitleItemIdProvider.notifier).request(page.id);
+      ref.read(selectedFolderIdProvider.notifier).select(null);
       ref.read(selectedItemIdProvider.notifier).select(page.id);
       return;
     }
@@ -446,8 +446,8 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
     try {
       final importer = ref.read(fileImportServiceProvider);
       final imported = imagesOnly
-          ? await importer.pickAndImportImage(parentId: widget.item.parentId)
-          : await importer.pickAndImportFile(parentId: widget.item.parentId);
+          ? await importer.pickAndImportImage(parentId: widget.item.id)
+          : await importer.pickAndImportFile(parentId: widget.item.id);
       if (imported == null || !mounted) return;
 
       final isImg = isImageMimeType(imported.mimeType);
@@ -566,86 +566,41 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // Big Notion page title — edits live, zero modal popups!
-                      TextField(
-                        key: const Key('page_title_field'),
-                        controller: _titleController,
-                        focusNode: _titleFocus,
-                        onChanged: _onTitleChanged,
-                        onSubmitted: (_) => _focusFirstBlock(),
-                        maxLines: null,
-                        style: NotionTheme.inter(
-                          size: 38,
-                          weight: FontWeight.w700,
-                          height: 1.18,
-                          letterSpacing: -0.85,
-                          color: colors.textPrimary,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: 'Untitled',
-                          hintStyle: NotionTheme.inter(
+                      Padding(
+                        padding: const EdgeInsets.only(left: 38),
+                        child: TextField(
+                          key: const Key('page_title_field'),
+                          controller: _titleController,
+                          focusNode: _titleFocus,
+                          onChanged: _onTitleChanged,
+                          onSubmitted: (_) => _focusFirstBlock(),
+                          maxLines: null,
+                          style: NotionTheme.inter(
                             size: 38,
                             weight: FontWeight.w700,
                             height: 1.18,
                             letterSpacing: -0.85,
-                            color: colors.textTertiary,
+                            color: colors.textPrimary,
                           ),
-                          border: InputBorder.none,
-                          isCollapsed: true,
-                          contentPadding: EdgeInsets.zero,
+                          cursorColor: colors.accent,
+                          decoration: InputDecoration(
+                            hintText: 'Untitled',
+                            hintStyle: NotionTheme.inter(
+                              size: 38,
+                              weight: FontWeight.w700,
+                              height: 1.18,
+                              letterSpacing: -0.85,
+                              color: colors.textTertiary,
+                            ),
+                            border: InputBorder.none,
+                            isCollapsed: true,
+                            contentPadding: EdgeInsets.zero,
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 18),
 
-                      // Subtle inline Notion quick-insert row
-                      Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        children: [
-                          _QuietInsertChip(
-                            icon: Icons.image_outlined,
-                            label: 'Add image',
-                            onTap: () => _importEmbeddedMedia(
-                              afterIndex: _blocks.length - 1,
-                              imagesOnly: true,
-                            ),
-                          ),
-                          _QuietInsertChip(
-                            icon: Icons.attach_file_rounded,
-                            label: 'Attach file',
-                            onTap: () => _importEmbeddedMedia(
-                              afterIndex: _blocks.length - 1,
-                              imagesOnly: false,
-                            ),
-                          ),
-                          _QuietInsertChip(
-                            icon: Icons.check_box_outlined,
-                            label: 'To-do',
-                            onTap: () => _handleInsertChoice(
-                              _blocks.length - 1,
-                              _InsertChoice.todo,
-                            ),
-                          ),
-                          _QuietInsertChip(
-                            icon: Icons.title_rounded,
-                            label: 'Heading',
-                            onTap: () => _handleInsertChoice(
-                              _blocks.length - 1,
-                              _InsertChoice.heading1,
-                            ),
-                          ),
-                          _QuietInsertChip(
-                            icon: Icons.format_quote_rounded,
-                            label: 'Callout',
-                            onTap: () => _handleInsertChoice(
-                              _blocks.length - 1,
-                              _InsertChoice.callout,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 22),
-
-                      // Free-form Notion block canvas
+                      // Free-form Notion block canvas (clean blank page, 9-dots handle on left)
                       for (var i = 0; i < _blocks.length; i++) ...[
                         _buildBlockRow(i, _blocks[i], itemsById),
                         if (_slashMenuBlockId == _blocks[i].id)
@@ -660,11 +615,34 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
                           ),
                       ],
 
+                      // Nested sub-pages created inside THIS page
+                      if (allItems.any((e) => e.parentId == widget.item.id)) ...[
+                        const SizedBox(height: 20),
+                        for (final child
+                            in allItems.where((e) => e.parentId == widget.item.id))
+                          _NestedChildPageRow(
+                            item: child,
+                            onTap: () async {
+                              await flushPendingSave();
+                              ref
+                                  .read(selectedFolderIdProvider.notifier)
+                                  .select(
+                                    child.type == 'folder' ? child.id : null,
+                                  );
+                              ref
+                                  .read(selectedItemIdProvider.notifier)
+                                  .select(
+                                    child.type == 'folder' ? null : child.id,
+                                  );
+                            },
+                          ),
+                      ],
+
                       // Clickable writing runway below the last block
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: _focusLastEditableOrAppend,
-                        child: const SizedBox(height: 120),
+                        child: const SizedBox(height: 220),
                       ),
                     ],
                   ),
@@ -849,9 +827,7 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
             height: 1.68,
             color: colors.textPrimary,
           ),
-          hint: index == 0
-              ? "Write anything… or type '/' for headings, lists, images & files"
-              : '',
+          hint: index == 0 ? "Write anything, or type '/' …" : '',
         );
     }
 
@@ -867,69 +843,73 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Subtle Notion hover gutter (+ and ⋮⋮)
+            // Clean 9-dots handle on the left (always subtly visible on first line or on hover)
             SizedBox(
-              width: 44,
+              width: 38,
               child: Padding(
                 padding: const EdgeInsets.only(top: 3),
                 child: AnimatedOpacity(
-                  opacity: isHovered ? 1.0 : 0.0,
+                  opacity: (isHovered || index == 0) ? (isHovered ? 1.0 : 0.35) : 0.0,
                   duration: const Duration(milliseconds: 110),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PopupMenuButton<_InsertChoice>(
-                        tooltip: 'Insert block below',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 210),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.add_rounded,
-                            size: 16,
-                            color: colors.textTertiary,
+                  child: PopupMenuButton<_InsertChoice>(
+                    key: index == 0 ? const Key('page_dots_menu') : null,
+                    tooltip: 'Add',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 210),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.apps_rounded,
+                          size: 17,
+                          color: isHovered
+                              ? colors.textPrimary
+                              : colors.textTertiary,
+                        ),
+                      ),
+                    ),
+                    onSelected: (choice) =>
+                        _handleInsertChoice(index, choice),
+                    itemBuilder: (_) => [
+                      ..._buildInsertMenuItems(colors),
+                      if (_blocks.length > 1) ...[
+                        const PopupMenuDivider(),
+                        PopupMenuItem<_InsertChoice>(
+                          enabled: false,
+                          height: 34,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _MiniIconBtn(
+                                tooltip: 'Move up',
+                                icon: Icons.arrow_upward_rounded,
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  _moveBlock(index, -1);
+                                },
+                              ),
+                              _MiniIconBtn(
+                                tooltip: 'Move down',
+                                icon: Icons.arrow_downward_rounded,
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  _moveBlock(index, 1);
+                                },
+                              ),
+                              _MiniIconBtn(
+                                tooltip: 'Delete block',
+                                icon: Icons.delete_outline_rounded,
+                                color: colors.danger,
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  _removeBlockAt(index);
+                                },
+                              ),
+                            ],
                           ),
                         ),
-                        onSelected: (choice) =>
-                            _handleInsertChoice(index, choice),
-                        itemBuilder: (_) => _buildInsertMenuItems(colors),
-                      ),
-                      PopupMenuButton<String>(
-                        tooltip: 'Block actions',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 160),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.drag_indicator_rounded,
-                            size: 16,
-                            color: colors.textTertiary,
-                          ),
-                        ),
-                        onSelected: (value) {
-                          if (value == 'up') _moveBlock(index, -1);
-                          if (value == 'down') _moveBlock(index, 1);
-                          if (value == 'delete') _removeBlockAt(index);
-                        },
-                        itemBuilder: (_) => [
-                          const PopupMenuItem(
-                            value: 'up',
-                            child: Text('Move up'),
-                          ),
-                          const PopupMenuItem(
-                            value: 'down',
-                            child: Text('Move down'),
-                          ),
-                          const PopupMenuDivider(),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text(
-                              'Delete block',
-                              style: TextStyle(color: colors.danger),
-                            ),
-                          ),
-                        ],
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -1021,6 +1001,12 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
   List<PopupMenuEntry<_InsertChoice>> _buildInsertMenuItems(NotionColors colors) {
     return const [
       PopupMenuItem(
+        key: Key('dots_action_page'),
+        value: _InsertChoice.subpage,
+        child: _InsertOptionRow(Icons.article_outlined, 'New page'),
+      ),
+      PopupMenuDivider(),
+      PopupMenuItem(
         value: _InsertChoice.text,
         child: _InsertOptionRow(Icons.notes_rounded, 'Text'),
       ),
@@ -1051,15 +1037,11 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
       PopupMenuDivider(),
       PopupMenuItem(
         value: _InsertChoice.image,
-        child: _InsertOptionRow(Icons.image_outlined, 'Image (import)'),
+        child: _InsertOptionRow(Icons.image_outlined, 'Add image'),
       ),
       PopupMenuItem(
         value: _InsertChoice.file,
-        child: _InsertOptionRow(Icons.attach_file_rounded, 'File (import)'),
-      ),
-      PopupMenuItem(
-        value: _InsertChoice.subpage,
-        child: _InsertOptionRow(Icons.article_outlined, 'New sub-page'),
+        child: _InsertOptionRow(Icons.attach_file_rounded, 'Add file'),
       ),
     ];
   }
@@ -1082,60 +1064,6 @@ class _InsertOptionRow extends StatelessWidget {
           style: NotionTheme.inter(size: 13.5, color: colors.textPrimary),
         ),
       ],
-    );
-  }
-}
-
-class _QuietInsertChip extends StatefulWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  const _QuietInsertChip({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  State<_QuietInsertChip> createState() => _QuietInsertChipState();
-}
-
-class _QuietInsertChipState extends State<_QuietInsertChip> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.notion;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: _hover ? colors.surfaceHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(widget.icon, size: 14, color: colors.textTertiary),
-              const SizedBox(width: 5),
-              Text(
-                widget.label,
-                style: NotionTheme.inter(
-                  size: 12.5,
-                  weight: FontWeight.w500,
-                  color: _hover ? colors.textPrimary : colors.textTertiary,
-                  height: 1.15,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1319,6 +1247,7 @@ class _EmbeddedImageBlockState extends ConsumerState<_EmbeddedImageBlock> {
     }
 
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: Container(
@@ -1469,6 +1398,7 @@ class _EmbeddedFileBlockState extends ConsumerState<_EmbeddedFileBlock> {
     final label = item?.name ?? widget.block.refName ?? 'Attachment';
 
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
@@ -1540,6 +1470,111 @@ class _EmbeddedFileBlockState extends ConsumerState<_EmbeddedFileBlock> {
                       size: 16, color: colors.textTertiary),
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniIconBtn extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final Color? color;
+  final VoidCallback onTap;
+
+  const _MiniIconBtn({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.notion;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(5),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Icon(icon, size: 16, color: color ?? colors.textSecondary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NestedChildPageRow extends StatefulWidget {
+  final VaultItem item;
+  final VoidCallback onTap;
+
+  const _NestedChildPageRow({
+    required this.item,
+    required this.onTap,
+  });
+
+  @override
+  State<_NestedChildPageRow> createState() => _NestedChildPageRowState();
+}
+
+class _NestedChildPageRowState extends State<_NestedChildPageRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.notion;
+    final item = widget.item;
+    final isNote = item.type == 'note';
+    final isFolder = item.type == 'folder';
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          margin: const EdgeInsets.only(left: 38, top: 1, bottom: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          decoration: BoxDecoration(
+            color: _hover ? colors.surfaceHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                isFolder
+                    ? Icons.folder_outlined
+                    : isNote
+                        ? Icons.article_outlined
+                        : isImageMimeType(item.mimeType)
+                            ? Icons.image_outlined
+                            : Icons.insert_drive_file_outlined,
+                size: 16.5,
+                color: colors.iconMuted,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  displayPageTitle(item.name, isNote: isNote),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: NotionTheme.inter(
+                    size: 14.5,
+                    weight: FontWeight.w500,
+                    color: colors.textPrimary,
+                    height: 1.25,
+                    decoration: TextDecoration.underline,
+                  ),
+                ),
+              ),
             ],
           ),
         ),

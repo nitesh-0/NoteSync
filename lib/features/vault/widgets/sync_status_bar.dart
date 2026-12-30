@@ -5,6 +5,7 @@ import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../delete_flow/delete_flow_providers.dart';
+import '../../sync/sync_providers.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
 
@@ -58,19 +59,35 @@ class VaultTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
     final sidebarVisible = ref.watch(sidebarVisibleProvider);
     final saveState = ref.watch(pageSaveStateProvider);
     final pendingCount = ref.watch(pendingCommandCountProvider);
+    final badgeState = ref.watch(syncBadgeStateProvider);
+    final homePageId = ref.watch(homePageIdProvider).value;
 
-    final crumbs = buildBreadcrumbPath(
-      items,
-      selectedItemId ?? selectedFolderId,
-    );
+    final rawTarget = selectedItemId ?? selectedFolderId;
+    final crumbs = (rawTarget != null && rawTarget == homePageId)
+        ? const <VaultItem>[]
+        : buildBreadcrumbPath(items, rawTarget);
 
-    final baseStatusLabel = syncEnabled ? 'Offline' : 'Sync Paused';
+    final baseStatusLabel = !syncEnabled
+        ? 'Sync Paused'
+        : switch (badgeState) {
+            SyncBadgeState.syncing => 'Syncing…',
+            SyncBadgeState.synced => 'Synced',
+            SyncBadgeState.error => 'Sync Error',
+            SyncBadgeState.paused => 'Sync Paused',
+            SyncBadgeState.offline => 'Offline',
+          };
     final statusLabel = pendingCount > 0
         ? '$baseStatusLabel • $pendingCount queued'
         : baseStatusLabel;
-    final statusDotColor = syncEnabled
-        ? (pendingCount > 0 ? colors.accent : colors.iconMuted)
-        : colors.danger;
+    final statusDotColor = !syncEnabled
+        ? colors.danger
+        : switch (badgeState) {
+            SyncBadgeState.synced => colors.success,
+            SyncBadgeState.syncing => colors.accent,
+            SyncBadgeState.error || SyncBadgeState.paused => colors.danger,
+            SyncBadgeState.offline =>
+              pendingCount > 0 ? colors.accent : colors.iconMuted,
+          };
 
     return Container(
       height: 44,
@@ -114,57 +131,64 @@ class VaultTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
             _TopSaveLabel(state: saveState),
             const SizedBox(width: 12),
           ],
-          InkWell(
-            key: const Key('status_pill_button'),
-            borderRadius: BorderRadius.circular(6),
-            hoverColor: colors.surfaceHover,
-            onTap: onStatusPillTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: statusDotColor,
-                      shape: BoxShape.circle,
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: InkWell(
+              key: const Key('status_pill_button'),
+              borderRadius: BorderRadius.circular(6),
+              hoverColor: colors.surfaceHover,
+              onTap: onStatusPillTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: statusDotColor,
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    statusLabel,
-                    style: NotionTheme.inter(
-                      size: 12.5,
-                      weight: FontWeight.w500,
-                      color: colors.textSecondary,
-                      height: 1.1,
+                    const SizedBox(width: 6),
+                    Text(
+                      statusLabel,
+                      style: NotionTheme.inter(
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                        color: colors.textSecondary,
+                        height: 1.1,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
           const SizedBox(width: 4),
-          Tooltip(
-            message: syncEnabled
-                ? 'Sync enabled (click to pause)'
-                : 'Sync paused (click to enable)',
-            child: SizedBox(
-              height: 28,
-              child: FittedBox(
-                child: Switch(
-                  key: const Key('top_sync_toggle'),
-                  value: syncEnabled,
-                  activeThumbColor: Colors.white,
-                  activeTrackColor: colors.accent,
-                  inactiveThumbColor: Colors.white,
-                  inactiveTrackColor: colors.borderStrong,
-                  trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
-                  onChanged: (value) async {
-                    await ref.read(vaultDaoProvider).setSyncEnabled(value);
-                  },
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: Tooltip(
+              message: syncEnabled
+                  ? 'Sync enabled (click to pause)'
+                  : 'Sync paused (click to enable)',
+              child: SizedBox(
+                height: 28,
+                child: FittedBox(
+                  child: Switch(
+                    key: const Key('top_sync_toggle'),
+                    value: syncEnabled,
+                    activeThumbColor: Colors.white,
+                    activeTrackColor: colors.accent,
+                    inactiveThumbColor: Colors.white,
+                    inactiveTrackColor: colors.borderStrong,
+                    trackOutlineColor:
+                        WidgetStateProperty.all(Colors.transparent),
+                    onChanged: (value) async {
+                      await ref.read(vaultDaoProvider).setSyncEnabled(value);
+                    },
+                  ),
                 ),
               ),
             ),
@@ -299,31 +323,34 @@ class _CrumbChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.notion;
-    return InkWell(
-      borderRadius: BorderRadius.circular(5),
-      hoverColor: colors.surfaceHover,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 14,
-              color: isActive ? colors.textPrimary : colors.textSecondary,
-            ),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: NotionTheme.inter(
-                size: 13.5,
-                weight: isActive ? FontWeight.w500 : FontWeight.w400,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(5),
+        hoverColor: colors.surfaceHover,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 14,
                 color: isActive ? colors.textPrimary : colors.textSecondary,
-                height: 1.15,
               ),
-            ),
-          ],
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: NotionTheme.inter(
+                  size: 13.5,
+                  weight: isActive ? FontWeight.w500 : FontWeight.w400,
+                  color: isActive ? colors.textPrimary : colors.textSecondary,
+                  height: 1.15,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -347,15 +374,18 @@ class _GhostIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.notion;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(5),
-        hoverColor: colors.surfaceHover,
-        onTap: onPressed,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Icon(icon, size: size, color: colors.textSecondary),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(5),
+          hoverColor: colors.surfaceHover,
+          onTap: onPressed,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Icon(icon, size: size, color: colors.textSecondary),
+          ),
         ),
       ),
     );

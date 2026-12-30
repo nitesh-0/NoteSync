@@ -45,6 +45,28 @@ class VaultService {
     );
   }
 
+  /// Returns the persistent root Home page (creating it on first open so Home
+  /// is a real editable Notion page just like every other page).
+  Future<VaultItem> ensureHomePage() async {
+    final existingId = await dao.getSetting('home_page_id');
+    if (existingId != null && existingId.isNotEmpty) {
+      final item = await dao.getItemById(existingId);
+      if (item != null && item.isDeleted == 0) return item;
+    }
+
+    final bytes = Uint8List.fromList(const []);
+    final result = await blobStorage.writeBytes(bytes);
+    final home = await dao.createNote(
+      name: 'Home',
+      parentId: null,
+      blobHash: result.hash,
+      sizeBytes: result.sizeBytes,
+      mimeType: 'text/plain',
+    );
+    await dao.setSetting('home_page_id', home.id);
+    return home;
+  }
+
   /// Creates a clean free-text page immediately (no modal prompt) for Notion-
   /// style inline title editing. Stored as plain UTF-8 in `BlobStorage`.
   Future<VaultItem> createUntitledPage({String? parentId}) async {

@@ -47,12 +47,26 @@ void main() {
         child: const LocalVaultApp(),
       ),
     );
+    // Let ensureHomePage() finish creating the editable Home page blob.
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+      if (find.byKey(const Key('note_editor_textfield')).evaluate().isNotEmpty) {
+        break;
+      }
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
     await tester.pumpAndSettle();
 
     expect(find.text('LocalVault'), findsWidgets);
     expect(find.text('PAGES'), findsOneWidget);
     expect(find.text('Offline'), findsOneWidget);
-    expect(find.byKey(const Key('dir_new_page_btn')), findsOneWidget);
+    expect(find.byIcon(Icons.apps_rounded), findsOneWidget);
+    // Home is directly editable AND New folder is gone from the UI.
+    expect(find.byKey(const Key('note_editor_textfield')), findsOneWidget);
+    expect(find.text('New folder'), findsNothing);
+    expect(find.text('Start writing your first page'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 10));

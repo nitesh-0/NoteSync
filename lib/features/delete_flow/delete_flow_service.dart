@@ -71,7 +71,7 @@ class DeleteFlowService {
         );
       }
 
-      final targetIds = root.type == ItemType.folder
+      final targetIds = (root.type == ItemType.folder || root.type == ItemType.note)
           ? await db.vaultDao.getSubtreeIds(itemId, includeDeleted: false)
           : <String>[itemId];
 
@@ -183,7 +183,7 @@ class DeleteFlowService {
         );
       }
 
-      final targetIds = root.type == ItemType.folder
+      final targetIds = (root.type == ItemType.folder || root.type == ItemType.note)
           ? await db.vaultDao.getSubtreeIds(itemId, includeDeleted: false)
           : <String>[itemId];
 

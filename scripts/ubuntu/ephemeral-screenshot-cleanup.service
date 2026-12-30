@@ -1,0 +1,6 @@
+[Unit]
+Description=Delete ephemeral LocalVault screenshots older than 24 hours
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/find /tmp/ephemeral_screenshots -maxdepth 1 -type f -mmin +1440 -delete

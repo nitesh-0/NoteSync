@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants.dart';
 import '../../core/storage/app_database.dart';
 import '../delete_flow/widgets/sync_queue_inspector_modal.dart';
+import '../sync/sync_providers.dart';
 import 'theme/notion_theme.dart';
 import 'vault_providers.dart';
 import 'widgets/file_viewer_pane.dart';
@@ -35,6 +37,11 @@ class _VaultShellState extends ConsumerState<VaultShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && Platform.isAndroid) {
+        unawaited(ref.read(syncSchedulerProvider).runSyncNow());
+      }
+    });
   }
 
   @override
@@ -45,7 +52,9 @@ class _VaultShellState extends ConsumerState<VaultShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
+    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
+      unawaited(ref.read(syncSchedulerProvider).runSyncNow());
+    } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       unawaited(_flushEditorIfActive());
@@ -61,6 +70,7 @@ class _VaultShellState extends ConsumerState<VaultShell>
     final colors = context.notion;
     final sidebarVisible = ref.watch(sidebarVisibleProvider);
     final itemsAsync = ref.watch(allItemsProvider);
+    final homePageIdAsync = ref.watch(homePageIdProvider);
     final selectedItemId = ref.watch(selectedItemIdProvider);
     final selectedFolderId = ref.watch(selectedFolderIdProvider);
 
@@ -89,16 +99,15 @@ class _VaultShellState extends ConsumerState<VaultShell>
             ),
           ),
           data: (allItems) {
-            VaultItem? selectedItem;
-            if (selectedItemId != null) {
+            VaultItem? findById(String? id) {
+              if (id == null) return null;
               for (final item in allItems) {
-                if (item.id == selectedItemId) {
-                  selectedItem = item;
-                  break;
-                }
+                if (item.id == id) return item;
               }
+              return null;
             }
 
+            final selectedItem = findById(selectedItemId);
             if (selectedItem != null) {
               if (selectedItem.type == ItemType.note) {
                 return NoteEditorPane(
@@ -111,20 +120,34 @@ class _VaultShellState extends ConsumerState<VaultShell>
               }
             }
 
-            VaultItem? selectedFolder;
-            if (selectedFolderId != null) {
-              for (final item in allItems) {
-                if (item.id == selectedFolderId &&
-                    item.type == ItemType.folder) {
-                  selectedFolder = item;
-                  break;
-                }
-              }
+            final selectedFolder = findById(selectedFolderId);
+            if (selectedFolder != null &&
+                selectedFolder.type == ItemType.folder) {
+              return NotionDirectoryPage(
+                allItems: allItems,
+                folder: selectedFolder,
+              );
             }
 
-            return NotionDirectoryPage(
-              allItems: allItems,
-              folder: selectedFolder,
+            // Default Home view: open the real editable Home page using the
+            // exact same NoteEditorPane as every other page!
+            final homeItem = findById(homePageIdAsync.value);
+            if (homeItem != null) {
+              return NoteEditorPane(
+                key: _editorKey,
+                item: homeItem,
+              );
+            }
+
+            return ColoredBox(
+              color: colors.canvas,
+              child: const Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
             );
           },
         );

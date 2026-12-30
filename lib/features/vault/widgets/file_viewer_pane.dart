@@ -331,6 +331,7 @@ class _NotionOutlineButtonState extends State<_NotionOutlineButton> {
   Widget build(BuildContext context) {
     final colors = context.notion;
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(

@@ -5,6 +5,7 @@ import '../../core/constants.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/utils/file_utils.dart';
 import '../vault/vault_providers.dart';
+import '../sync/sync_providers.dart';
 import 'delete_flow_providers.dart';
 import 'delete_flow_service.dart';
 import 'widgets/delete_confirmation_dialog.dart';
@@ -70,6 +71,7 @@ Future<void> triggerThreeWayDelete(
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(msg)));
     }
+    ref.read(syncSchedulerProvider).scheduleDebouncedSync();
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -96,6 +98,7 @@ Future<void> triggerReEnableSync(
           SnackBar(content: Text('Re-enabled sync for "$name".')),
         );
     }
+    ref.read(syncSchedulerProvider).scheduleDebouncedSync();
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

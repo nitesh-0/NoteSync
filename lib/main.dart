@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:workmanager/workmanager.dart';
 
 import 'core/storage/app_database.dart';
 import 'core/storage/blob_storage.dart';
 import 'features/pairing/pairing_providers.dart';
 import 'features/sync/laptop_server.dart';
+import 'features/sync/mdns_service.dart';
+import 'features/sync/sync_providers.dart';
 import 'features/vault/theme/notion_theme.dart';
 import 'features/vault/vault_providers.dart';
 import 'features/vault/vault_shell.dart';
@@ -21,11 +25,32 @@ Future<void> main() async {
   final database = AppDatabase();
   await database.vaultDao.ensureInitialized();
 
+  if (Platform.isAndroid) {
+    try {
+      await Workmanager().initialize(localVaultWorkmanagerDispatcher);
+    } catch (e) {
+      debugPrint('WorkManager init skipped: $e');
+    }
+  }
+
   LaptopServer? laptopServer;
+  MdnsService? mdnsService;
   if (Platform.isLinux) {
     laptopServer = LaptopServer(db: database, blobStorage: blobStorage);
     try {
       await laptopServer.start(startLoopback: true);
+      final deviceId = await database.vaultDao.getDeviceId();
+      mdnsService = MdnsService();
+      unawaited(
+        mdnsService
+            .startBroadcast(
+              deviceId: deviceId,
+              port: laptopServer.boundPort ?? 8080,
+            )
+            .catchError((Object e) {
+          debugPrint('mDNS broadcast unavailable: $e');
+        }),
+      );
     } catch (e) {
       debugPrint('LocalVault HTTPS server failed to bind: $e');
     }
@@ -37,6 +62,11 @@ Future<void> main() async {
         appDatabaseProvider.overrideWithValue(database),
         blobStorageProvider.overrideWithValue(blobStorage),
         laptopServerProvider.overrideWithValue(laptopServer),
+        if (mdnsService != null)
+          mdnsServiceProvider.overrideWithValue(mdnsService),
+        syncCallbackProvider.overrideWith(
+          (ref) => () => ref.read(syncSchedulerProvider).runSyncNow(),
+        ),
       ],
       child: const LocalVaultApp(),
     ),

@@ -1,18 +1,20 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../delete_flow/delete_flow_ui.dart';
 import '../../pairing/widgets/pairing_settings_modal.dart';
+import '../../screenshots/widgets/temp_screenshots_drawer.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
 import 'vault_dialogs.dart';
 
 enum _TreeMenuAction {
-  newSubfolder,
-  newPage,
+  newSubpage,
   importFile,
   rename,
   move,
@@ -20,8 +22,7 @@ enum _TreeMenuAction {
   delete,
 }
 
-/// Notion-style calm left sidebar with instant inline page/folder creation,
-/// hover-revealed `+` and `⋯` actions, and zero visual clutter.
+/// Pure Notion-style left sidebar — pages only, any page can nest sub-pages.
 class FolderTreeSidebar extends ConsumerWidget {
   final VoidCallback? onItemActivated;
   final Future<void> Function()? onBeforeSelectItem;
@@ -38,10 +39,15 @@ class FolderTreeSidebar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.notion;
     final itemsAsync = ref.watch(allItemsProvider);
-    final selectedFolderId = ref.watch(selectedFolderIdProvider);
+    final homePageId = ref.watch(homePageIdProvider).value;
     final selectedItemId = ref.watch(selectedItemIdProvider);
+    final selectedFolderId = ref.watch(selectedFolderIdProvider);
     final themeMode = ref.watch(themeModeProvider);
     final isDark = themeMode == ThemeMode.dark;
+
+    final isHomeSelected =
+        (selectedItemId == null && selectedFolderId == null) ||
+            (homePageId != null && selectedItemId == homePageId);
 
     return ColoredBox(
       color: colors.sidebar,
@@ -86,18 +92,21 @@ class FolderTreeSidebar extends ConsumerWidget {
                   ),
                 ),
                 if (onCollapseSidebar != null)
-                  Tooltip(
-                    message: 'Close sidebar',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(5),
-                      hoverColor: colors.surfaceHover,
-                      onTap: onCollapseSidebar,
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(
-                          Icons.keyboard_double_arrow_left_rounded,
-                          size: 17,
-                          color: colors.textSecondary,
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: Tooltip(
+                      message: 'Close sidebar',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(5),
+                        hoverColor: colors.surfaceHover,
+                        onTap: onCollapseSidebar,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.keyboard_double_arrow_left_rounded,
+                            size: 17,
+                            color: colors.textSecondary,
+                          ),
                         ),
                       ),
                     ),
@@ -106,20 +115,22 @@ class FolderTreeSidebar extends ConsumerWidget {
             ),
           ),
 
-          // Primary Notion quick navigation rows
+          // Primary Notion quick navigation rows (pages only — no folders!)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             child: Column(
               children: [
                 _SidebarActionRow(
+                  key: const Key('nav_home_btn'),
                   icon: Icons.home_outlined,
                   label: 'Home',
-                  isSelected:
-                      selectedFolderId == null && selectedItemId == null,
+                  isSelected: isHomeSelected,
                   onTap: () async {
                     await onBeforeSelectItem?.call();
                     ref.read(selectedFolderIdProvider.notifier).select(null);
-                    ref.read(selectedItemIdProvider.notifier).select(null);
+                    ref
+                        .read(selectedItemIdProvider.notifier)
+                        .select(homePageId);
                     onItemActivated?.call();
                   },
                 ),
@@ -130,21 +141,17 @@ class FolderTreeSidebar extends ConsumerWidget {
                   onTap: () async {
                     await onBeforeSelectItem?.call();
                     if (!context.mounted) return;
-                    await _instantCreatePage(context, ref, selectedFolderId);
+                    await _instantCreatePage(context, ref, null);
                     onItemActivated?.call();
                   },
                 ),
-                _SidebarActionRow(
-                  key: const Key('new_root_folder_btn'),
-                  icon: Icons.create_new_folder_outlined,
-                  label: 'New folder',
-                  onTap: () async {
-                    await onBeforeSelectItem?.call();
-                    if (!context.mounted) return;
-                    await _instantCreateFolder(context, ref, selectedFolderId);
-                    onItemActivated?.call();
-                  },
-                ),
+                if (Platform.isLinux)
+                  _SidebarActionRow(
+                    key: const Key('temp_screenshots_btn'),
+                    icon: Icons.photo_library_outlined,
+                    label: 'Temp screenshots',
+                    onTap: () => showTempScreenshotsDrawer(context),
+                  ),
               ],
             ),
           ),
@@ -181,7 +188,15 @@ class FolderTreeSidebar extends ConsumerWidget {
                 ),
               ),
               data: (allItems) {
-                if (allItems.isEmpty) {
+                final byParent = <String?, List<VaultItem>>{};
+                for (final item in allItems) {
+                  // Keep Home pinned at the top of the sidebar only.
+                  if (homePageId != null && item.id == homePageId) continue;
+                  byParent.putIfAbsent(item.parentId, () => []).add(item);
+                }
+                final rootChildren = byParent[null] ?? const <VaultItem>[];
+
+                if (rootChildren.isEmpty) {
                   return Padding(
                     padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
                     child: Text(
@@ -193,12 +208,6 @@ class FolderTreeSidebar extends ConsumerWidget {
                     ),
                   );
                 }
-
-                final byParent = <String?, List<VaultItem>>{};
-                for (final item in allItems) {
-                  byParent.putIfAbsent(item.parentId, () => []).add(item);
-                }
-                final rootChildren = byParent[null] ?? const <VaultItem>[];
 
                 return ListView(
                   padding:
@@ -236,43 +245,51 @@ class FolderTreeSidebar extends ConsumerWidget {
                     onTap: () => showSettingsPairingModal(context),
                   ),
                 ),
-                Tooltip(
-                  message: 'Import file',
-                  child: InkWell(
-                    key: const Key('import_root_file_btn'),
-                    borderRadius: BorderRadius.circular(6),
-                    hoverColor: colors.surfaceHover,
-                    onTap: () => _handleImportFile(
-                      context,
-                      ref,
-                      selectedFolderId,
-                      onItemActivated: onItemActivated,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: Icon(
-                        Icons.upload_file_outlined,
-                        size: 16,
-                        color: colors.textSecondary,
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: Tooltip(
+                    message: 'Import file',
+                    child: InkWell(
+                      key: const Key('import_root_file_btn'),
+                      borderRadius: BorderRadius.circular(6),
+                      hoverColor: colors.surfaceHover,
+                      onTap: () => _handleImportFile(
+                        context,
+                        ref,
+                        null,
+                        onItemActivated: onItemActivated,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          Icons.upload_file_outlined,
+                          size: 16,
+                          color: colors.textSecondary,
+                        ),
                       ),
                     ),
                   ),
                 ),
-                Tooltip(
-                  message: isDark ? 'Switch to light mode' : 'Switch to dark mode',
-                  child: InkWell(
-                    key: const Key('theme_toggle_btn'),
-                    borderRadius: BorderRadius.circular(6),
-                    hoverColor: colors.surfaceHover,
-                    onTap: () => ref.read(themeModeProvider.notifier).toggle(),
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: Icon(
-                        isDark
-                            ? Icons.light_mode_outlined
-                            : Icons.dark_mode_outlined,
-                        size: 16,
-                        color: colors.textSecondary,
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: Tooltip(
+                    message:
+                        isDark ? 'Switch to light mode' : 'Switch to dark mode',
+                    child: InkWell(
+                      key: const Key('theme_toggle_btn'),
+                      borderRadius: BorderRadius.circular(6),
+                      hoverColor: colors.surfaceHover,
+                      onTap: () =>
+                          ref.read(themeModeProvider.notifier).toggle(),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          isDark
+                              ? Icons.light_mode_outlined
+                              : Icons.dark_mode_outlined,
+                          size: 16,
+                          color: colors.textSecondary,
+                        ),
                       ),
                     ),
                   ),
@@ -319,6 +336,7 @@ class _SidebarActionRowState extends State<_SidebarActionRow> {
             : Colors.transparent;
 
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
@@ -399,12 +417,13 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
 
     final isFolder = item.type == ItemType.folder;
     final isNote = item.type == ItemType.note;
+    final canNest = isFolder || isNote;
     final isSelected = isFolder
         ? selectedItemId == null && selectedFolderId == item.id
         : selectedItemId == item.id;
     final isLocalOnly = item.syncScope != SyncScope.both;
     final children =
-        isFolder ? (widget.byParent[item.id] ?? const <VaultItem>[]) : const <VaultItem>[];
+        canNest ? (widget.byParent[item.id] ?? const <VaultItem>[]) : const <VaultItem>[];
 
     final bg = isSelected
         ? colors.surfaceSelected
@@ -416,6 +435,7 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         MouseRegion(
+          cursor: SystemMouseCursors.click,
           onEnter: (_) => setState(() => _hover = true),
           onExit: (_) => setState(() => _hover = false),
           child: Container(
@@ -447,7 +467,7 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
                 ),
                 child: Row(
                   children: [
-                    if (isFolder)
+                    if (canNest && children.isNotEmpty)
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () => ref
@@ -505,9 +525,9 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
                         ),
                       ),
                     if (_hover || isSelected) ...[
-                      if (isFolder)
+                      if (canNest)
                         Tooltip(
-                          message: 'Add page inside',
+                          message: 'Add sub-page',
                           child: InkWell(
                             borderRadius: BorderRadius.circular(4),
                             hoverColor: colors.borderStrong,
@@ -548,26 +568,19 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
                           onItemActivated: widget.onItemActivated,
                         ),
                         itemBuilder: (context) => [
-                          if (isFolder) ...[
+                          if (canNest) ...[
                             const PopupMenuItem(
-                              value: _TreeMenuAction.newPage,
+                              value: _TreeMenuAction.newSubpage,
                               child: _MenuRow(
                                 icon: Icons.article_outlined,
-                                label: 'New page inside',
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: _TreeMenuAction.newSubfolder,
-                              child: _MenuRow(
-                                icon: Icons.create_new_folder_outlined,
-                                label: 'New folder inside',
+                                label: 'New sub-page',
                               ),
                             ),
                             const PopupMenuItem(
                               value: _TreeMenuAction.importFile,
                               child: _MenuRow(
-                                icon: Icons.upload_file_outlined,
-                                label: 'Import file here',
+                                icon: Icons.attach_file_rounded,
+                                label: 'Add file',
                               ),
                             ),
                             const PopupMenuDivider(),
@@ -612,7 +625,7 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
             ),
           ),
         ),
-        if (isFolder && expanded)
+        if (canNest && expanded && children.isNotEmpty)
           for (final child in children)
             _NotionTreeRow(
               item: child,
@@ -647,15 +660,18 @@ class _MenuRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.notion;
     final fg = color ?? colors.textPrimary;
-    return Row(
-      children: [
-        Icon(icon, size: 16, color: color ?? colors.textSecondary),
-        const SizedBox(width: 10),
-        Text(
-          label,
-          style: NotionTheme.inter(size: 13.5, color: fg),
-        ),
-      ],
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: color ?? colors.textSecondary),
+          const SizedBox(width: 10),
+          Text(
+            label,
+            style: NotionTheme.inter(size: 13.5, color: fg),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -669,11 +685,9 @@ Future<void> _onMenuAction(
   VoidCallback? onItemActivated,
 }) async {
   switch (action) {
-    case _TreeMenuAction.newPage:
+    case _TreeMenuAction.newSubpage:
       await _instantCreatePage(context, ref, item.id);
       onItemActivated?.call();
-    case _TreeMenuAction.newSubfolder:
-      await _instantCreateFolder(context, ref, item.id);
     case _TreeMenuAction.importFile:
       await _handleImportFile(
         context,
@@ -739,26 +753,6 @@ Future<void> _instantCreatePage(
     ref.read(autoFocusTitleItemIdProvider.notifier).request(page.id);
     ref.read(selectedFolderIdProvider.notifier).select(parentId);
     ref.read(selectedItemIdProvider.notifier).select(page.id);
-  } catch (e) {
-    if (context.mounted) _showError(context, e);
-  }
-}
-
-Future<void> _instantCreateFolder(
-  BuildContext context,
-  WidgetRef ref,
-  String? parentId,
-) async {
-  try {
-    final folder = await ref
-        .read(vaultServiceProvider)
-        .createUntitledFolder(parentId: parentId);
-    if (parentId != null) {
-      ref.read(expandedFoldersProvider.notifier).expand(parentId);
-    }
-    ref.read(autoFocusTitleItemIdProvider.notifier).request(folder.id);
-    ref.read(selectedFolderIdProvider.notifier).select(folder.id);
-    ref.read(selectedItemIdProvider.notifier).select(null);
   } catch (e) {
     if (context.mounted) _showError(context, e);
   }

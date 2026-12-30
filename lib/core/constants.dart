@@ -76,4 +76,5 @@ class SettingKey {
   static const String deviceRole = 'device_role';
   static const String syncEnabled = 'sync_enabled';
   static const String manualIp = 'manual_ip';
+  static const String homePageId = 'home_page_id';
 }

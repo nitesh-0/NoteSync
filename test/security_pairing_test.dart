@@ -232,7 +232,7 @@ void main() {
         expect(badAuthRes.statusCode, 401);
         await badAuthRes.drain<void>();
 
-        // Valid token -> passes auth (501 stub in Phase 4)
+        // Valid token -> passes auth (200 now that Phase 5 wired /sync/commands)
         final validReq = await client.postUrl(
           Uri(
             scheme: 'https',
@@ -242,8 +242,9 @@ void main() {
           ),
         );
         validReq.headers.set('Authorization', 'Bearer ${pairingPayload.token}');
+        validReq.add(utf8.encode('{}'));
         final validRes = await validReq.close();
-        expect(validRes.statusCode, 501);
+        expect(validRes.statusCode, 200);
         await validRes.drain<void>();
 
         // Invalid blob hash -> 400 after auth passes

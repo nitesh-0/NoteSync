@@ -322,6 +322,18 @@ void main() {
           child: const LocalVaultApp(),
         ),
       );
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+        if (find
+            .byKey(const Key('note_editor_textfield'))
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
       await tester.pumpAndSettle();
 
       expect(find.text('Offline • 1 queued'), findsOneWidget);

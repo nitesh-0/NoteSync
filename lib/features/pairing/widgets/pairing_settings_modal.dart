@@ -8,6 +8,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../core/constants.dart';
 import '../../../core/utils/file_utils.dart';
+import '../../export/diagnostics_providers.dart';
+import '../../sync/sync_providers.dart';
 import '../../vault/theme/notion_theme.dart';
 import '../../vault/vault_providers.dart';
 import '../pairing_models.dart';
@@ -23,11 +25,20 @@ Future<void> showSettingsPairingModal(BuildContext context) {
   );
 }
 
-class _SettingsPairingDialog extends ConsumerWidget {
+class _SettingsPairingDialog extends ConsumerStatefulWidget {
   const _SettingsPairingDialog();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_SettingsPairingDialog> createState() =>
+      _SettingsPairingDialogState();
+}
+
+class _SettingsPairingDialogState
+    extends ConsumerState<_SettingsPairingDialog> {
+  int _tabIndex = 0; // 0 = Pairing, 1 = Diagnostics & Backup
+
+  @override
+  Widget build(BuildContext context) {
     final colors = context.notion;
     final role = ref.watch(deviceRoleProvider).value ??
         (Platform.isLinux ? DeviceRole.laptop : DeviceRole.phone);
@@ -36,17 +47,21 @@ class _SettingsPairingDialog extends ConsumerWidget {
     return Dialog(
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 680),
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 720),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 12, 14),
+              padding: const EdgeInsets.fromLTRB(22, 18, 12, 10),
               child: Row(
                 children: [
                   Icon(
-                    isLaptop ? Icons.qr_code_2_rounded : Icons.qr_code_scanner_rounded,
+                    _tabIndex == 1
+                        ? Icons.tune_rounded
+                        : (isLaptop
+                            ? Icons.qr_code_2_rounded
+                            : Icons.qr_code_scanner_rounded),
                     size: 21,
                     color: colors.textPrimary,
                   ),
@@ -56,9 +71,11 @@ class _SettingsPairingDialog extends ConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          isLaptop
-                              ? 'Settings • Pair Phone'
-                              : 'Settings • Pair Laptop',
+                          _tabIndex == 1
+                              ? 'Settings • Diagnostics & Backup'
+                              : (isLaptop
+                                  ? 'Settings • Pair Phone'
+                                  : 'Settings • Pair Laptop'),
                           style: NotionTheme.inter(
                             size: 17,
                             weight: FontWeight.w600,
@@ -66,9 +83,11 @@ class _SettingsPairingDialog extends ConsumerWidget {
                           ),
                         ),
                         Text(
-                          isLaptop
-                              ? 'Scan this QR code from your Android device for pinned HTTPS sync.'
-                              : 'Scan the QR code shown in LocalVault on your laptop.',
+                          _tabIndex == 1
+                              ? 'Export vault backup, firewall info, and storage health.'
+                              : (isLaptop
+                                  ? 'Scan this QR code from your Android device for pinned HTTPS sync.'
+                                  : 'Scan the QR code shown in LocalVault on your laptop.'),
                           style: NotionTheme.inter(
                             size: 12.5,
                             color: colors.textSecondary,
@@ -86,13 +105,36 @@ class _SettingsPairingDialog extends ConsumerWidget {
                 ],
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
+              child: SegmentedButton<int>(
+                key: const Key('settings_tab_toggle'),
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: 0,
+                    label: Text('Pairing'),
+                    icon: Icon(Icons.devices_rounded, size: 15),
+                  ),
+                  ButtonSegment(
+                    value: 1,
+                    label: Text('Diagnostics & Backup'),
+                    icon: Icon(Icons.backup_outlined, size: 15),
+                  ),
+                ],
+                selected: {_tabIndex},
+                onSelectionChanged: (s) => setState(() => _tabIndex = s.first),
+              ),
+            ),
             Divider(color: colors.border, height: 1),
             Flexible(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(22),
-                child: isLaptop
-                    ? const _LaptopPairPhoneView()
-                    : const _PhonePairLaptopView(),
+                child: _tabIndex == 1
+                    ? const _DiagnosticsAndBackupView()
+                    : (isLaptop
+                        ? const _LaptopPairPhoneView()
+                        : const _PhonePairLaptopView()),
               ),
             ),
           ],
@@ -345,14 +387,32 @@ class _PhonePairLaptopView extends ConsumerStatefulWidget {
 
 class _PhonePairLaptopViewState extends ConsumerState<_PhonePairLaptopView> {
   final TextEditingController _jsonController = TextEditingController();
+  final TextEditingController _manualIpController = TextEditingController();
   bool _scanning = false;
   bool _busy = false;
+  bool _bgSyncEnabled = false;
   HealthProbeResult? _probeResult;
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    _loadPhoneSettings();
+  }
+
+  Future<void> _loadPhoneSettings() async {
+    final dao = ref.read(vaultDaoProvider);
+    final ip = await dao.getSetting(SettingKey.manualIp) ?? '';
+    final bg = (await dao.getSetting(kBackgroundSyncEnabledKey)) == 'true';
+    if (!mounted) return;
+    _manualIpController.text = ip;
+    setState(() => _bgSyncEnabled = bg);
+  }
+
+  @override
   void dispose() {
     _jsonController.dispose();
+    _manualIpController.dispose();
     super.dispose();
   }
 
@@ -518,6 +578,342 @@ class _PhonePairLaptopViewState extends ConsumerState<_PhonePairLaptopView> {
                 size: 12.5,
                 weight: FontWeight.w500,
                 color: _probeResult!.reachable ? colors.success : colors.danger,
+              ),
+            ),
+          ),
+        ],
+
+        const SizedBox(height: 20),
+        Divider(color: colors.border, height: 1),
+        const SizedBox(height: 14),
+        Text(
+          'Manual Laptop IP Fallback (if mDNS is blocked)',
+          style: NotionTheme.inter(
+            size: 12.5,
+            weight: FontWeight.w500,
+            color: colors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('manual_ip_field'),
+                controller: _manualIpController,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'e.g. 192.168.1.42',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: colors.borderStrong),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () async {
+                await ref.read(vaultDaoProvider).setSetting(
+                      SettingKey.manualIp,
+                      _manualIpController.text.trim(),
+                    );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Manual IP saved')),
+                  );
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            'Periodic background sync (15 min)',
+            style: NotionTheme.inter(size: 13.5, color: colors.textPrimary),
+          ),
+          subtitle: Text(
+            'Uses Android WorkManager on connected Wi-Fi.',
+            style: NotionTheme.inter(size: 12, color: colors.textSecondary),
+          ),
+          value: _bgSyncEnabled,
+          onChanged: (value) async {
+            setState(() => _bgSyncEnabled = value);
+            await ref.read(vaultDaoProvider).setSetting(
+                  kBackgroundSyncEnabledKey,
+                  value ? 'true' : 'false',
+                );
+            await configureAndroidPeriodicSync(enabled: value);
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _DiagnosticsAndBackupView extends ConsumerStatefulWidget {
+  const _DiagnosticsAndBackupView();
+
+  @override
+  ConsumerState<_DiagnosticsAndBackupView> createState() =>
+      _DiagnosticsAndBackupViewState();
+}
+
+class _DiagnosticsAndBackupViewState
+    extends ConsumerState<_DiagnosticsAndBackupView> {
+  final TextEditingController _manualIpController = TextEditingController();
+  DiagnosticsSnapshot? _snapshot;
+  bool _loading = true;
+  bool _busy = false;
+  String? _statusMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _manualIpController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _loading = true);
+    final snap = await collectDiagnosticsSnapshot(ref);
+    if (!mounted) return;
+    _manualIpController.text = snap.manualIp;
+    setState(() {
+      _snapshot = snap;
+      _loading = false;
+    });
+  }
+
+  Future<void> _runBlobGc() async {
+    if (ref.read(syncClientProvider).isSyncing) {
+      setState(() =>
+          _statusMessage = 'Sync is currently running. Try GC after it finishes.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+    });
+    try {
+      final activeHashes =
+          await ref.read(vaultDaoProvider).getAllActiveBlobHashes();
+      final removed = await ref
+          .read(blobStorageProvider)
+          .garbageCollectUnreferencedBlobs(activeHashes);
+      await _refresh();
+      if (!mounted) return;
+      setState(() {
+        _statusMessage =
+            'Garbage collection complete: removed $removed unreferenced blob${removed == 1 ? '' : 's'}.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMessage = 'GC failed: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _exportBackup() async {
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+    });
+    try {
+      final res = await ref.read(vaultExporterProvider).pickAndExport();
+      if (!mounted) return;
+      if (res != null) {
+        setState(() {
+          _statusMessage =
+              'Exported ${res.foldersCreated} folders, ${res.notesExported} notes, and ${res.filesExported} files to ${res.destinationDir.path}.';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _statusMessage = 'Export failed: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.notion;
+    if (_loading || _snapshot == null) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+    }
+    final snap = _snapshot!;
+    final server = ref.watch(laptopServerProvider);
+    final port = server?.boundPort ?? snap.serverPort;
+    final ufwCmd = 'sudo ufw allow $port/tcp';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Diagnostics info box
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colors.calloutBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _DetailLine(
+                label: 'Device Role',
+                value: snap.deviceRole,
+              ),
+              _DetailLine(
+                label: 'Device ID',
+                value: snap.deviceId,
+                monospace: true,
+              ),
+              _DetailLine(label: 'LAN IP', value: snap.lanIp),
+              _DetailLine(
+                label: 'Server Port',
+                value: '$port (loopback ${AppConstants.defaultLoopbackPort})',
+              ),
+              _DetailLine(
+                label: 'DB Size',
+                value: formatBytes(snap.dbSizeBytes),
+              ),
+              _DetailLine(
+                label: 'Blobs',
+                value:
+                    '${snap.blobStats.blobCount} files (${formatBytes(snap.blobStats.totalBytes)})',
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Firewall helper
+        Text(
+          'Ubuntu Firewall (UFW) Command',
+          style: NotionTheme.inter(
+            size: 12.5,
+            weight: FontWeight.w500,
+            color: colors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: colors.calloutBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors.border),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: SelectableText(
+                  ufwCmd,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Copy UFW command',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.copy_rounded, size: 15),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: ufwCmd));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('UFW command copied')),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Manual IP Override
+        Text(
+          'Manual IP Override',
+          style: NotionTheme.inter(
+            size: 12.5,
+            weight: FontWeight.w500,
+            color: colors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('diag_manual_ip_field'),
+                controller: _manualIpController,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'e.g. 192.168.1.42',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: colors.borderStrong),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () async {
+                await ref.read(vaultDaoProvider).setSetting(
+                      SettingKey.manualIp,
+                      _manualIpController.text.trim(),
+                    );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Manual IP saved')),
+                  );
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+
+        // Actions
+        FilledButton.icon(
+          key: const Key('export_vault_btn'),
+          icon: const Icon(Icons.folder_copy_outlined, size: 17),
+          label: const Text('Export Backup to Folder'),
+          onPressed: _busy ? null : _exportBackup,
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          key: const Key('run_blob_gc_btn'),
+          icon: const Icon(Icons.cleaning_services_outlined, size: 16),
+          label: const Text('Run Blob Garbage Collection'),
+          onPressed: _busy ? null : _runBlobGc,
+        ),
+
+        if (_statusMessage != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: colors.calloutBg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: colors.border),
+            ),
+            child: Text(
+              _statusMessage!,
+              style: NotionTheme.inter(
+                size: 12.5,
+                color: colors.textPrimary,
               ),
             ),
           ),

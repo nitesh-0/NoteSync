@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
+import '../../../core/utils/file_utils.dart';
 
 /// Prompts the user for a non-empty folder, note, or file name.
 Future<String?> showNameInputDialog(
@@ -109,7 +110,7 @@ Future<MoveDestination?> showMoveItemDialog(
   required List<VaultItem> allItems,
 }) {
   final blockedIds = <String>{item.id};
-  if (item.type == ItemType.folder) {
+  if (item.type == ItemType.folder || item.type == ItemType.note) {
     final childrenByParent = <String, List<String>>{};
     for (final row in allItems) {
       final parentId = row.parentId;
@@ -128,20 +129,20 @@ Future<MoveDestination?> showMoveItemDialog(
     }
   }
 
-  final foldersByParent = <String?, List<VaultItem>>{};
+  final containersByParent = <String?, List<VaultItem>>{};
   for (final row in allItems) {
-    if (row.type != ItemType.folder) continue;
+    if (row.type != ItemType.folder && row.type != ItemType.note) continue;
     if (blockedIds.contains(row.id)) continue;
-    foldersByParent.putIfAbsent(row.parentId, () => []).add(row);
+    containersByParent.putIfAbsent(row.parentId, () => []).add(row);
   }
 
   final entries = <({VaultItem folder, int depth})>[];
   void visit(String? parentId, int depth) {
-    final kids = foldersByParent[parentId];
+    final kids = containersByParent[parentId];
     if (kids == null) return;
-    for (final folder in kids) {
-      entries.add((folder: folder, depth: depth));
-      visit(folder.id, depth + 1);
+    for (final node in kids) {
+      entries.add((folder: node, depth: depth));
+      visit(node.id, depth + 1);
     }
   }
 
@@ -151,7 +152,7 @@ Future<MoveDestination?> showMoveItemDialog(
     context: context,
     builder: (context) {
       return AlertDialog(
-        title: Text('Move "${item.name}"'),
+        title: Text('Move "${displayPageTitle(item.name, isNote: item.type == ItemType.note)}"'),
         content: SizedBox(
           width: 360,
           child: ConstrainedBox(
@@ -161,7 +162,7 @@ Future<MoveDestination?> showMoveItemDialog(
               children: [
                 ListTile(
                   leading: const Icon(Icons.home_outlined),
-                  title: const Text('Vault Root'),
+                  title: const Text('Top level'),
                   selected: item.parentId == null,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8),
@@ -174,7 +175,7 @@ Future<MoveDestination?> showMoveItemDialog(
                   Padding(
                     padding: const EdgeInsets.all(12),
                     child: Text(
-                      'No other folders available.',
+                      'No other pages available.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   )
@@ -185,9 +186,16 @@ Future<MoveDestination?> showMoveItemDialog(
                         left: 16.0 + (entry.depth - 1) * 18.0,
                         right: 12,
                       ),
-                      leading: const Icon(Icons.folder_outlined),
+                      leading: Icon(
+                        entry.folder.type == ItemType.folder
+                            ? Icons.folder_outlined
+                            : Icons.article_outlined,
+                      ),
                       title: Text(
-                        entry.folder.name,
+                        displayPageTitle(
+                          entry.folder.name,
+                          isNote: entry.folder.type == ItemType.note,
+                        ),
                         overflow: TextOverflow.ellipsis,
                       ),
                       selected: item.parentId == entry.folder.id,

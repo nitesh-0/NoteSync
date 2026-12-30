@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/drift.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
@@ -10,12 +11,16 @@ import '../../core/constants.dart';
 import '../../core/security/tls_manager.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/storage/blob_storage.dart';
+import '../delete_flow/delete_flow_service.dart';
+import '../screenshots/screenshot_import_service.dart';
+import 'sync_apply.dart';
+import 'sync_diff.dart';
 
 typedef ScreenshotImportHandler = Future<Response> Function(Request request);
 
 /// Laptop-side encrypted HTTPS sync server (default `0.0.0.0:8080`) plus a
 /// loopback-only HTTP listener (default `127.0.0.1:8081`) for local screenshot
-/// imports (wired fully in Phase 6).
+/// imports (Phase 6).
 class LaptopServer {
   final AppDatabase db;
   final BlobStorage blobStorage;
@@ -23,12 +28,9 @@ class LaptopServer {
   final int loopbackPort;
   final InternetAddress bindAddress;
 
-  /// Optional overrides wired in Phase 5 / Phase 6.
-  Handler? syncCommandsHandler;
-  Handler? syncManifestHandler;
-  Future<Response> Function(Request request, String hash)? putBlobHandler;
-  Future<Response> Function(Request request, String hash)? getBlobHandler;
+  /// Optional override wired in tests or custom screenshot dirs.
   ScreenshotImportHandler? importScreenshotHandler;
+  final ScreenshotImportService screenshotImportService;
 
   HttpServer? _httpsServer;
   HttpServer? _loopbackServer;
@@ -40,14 +42,16 @@ class LaptopServer {
     this.port = AppConstants.defaultServerPort,
     this.loopbackPort = AppConstants.defaultLoopbackPort,
     InternetAddress? bindAddress,
-  }) : bindAddress = bindAddress ?? InternetAddress.anyIPv4;
+    ScreenshotImportService? screenshotImportService,
+  })  : bindAddress = bindAddress ?? InternetAddress.anyIPv4,
+        screenshotImportService = screenshotImportService ??
+            ScreenshotImportService(db: db, blobStorage: blobStorage);
 
   bool get isRunning => _httpsServer != null;
   int? get boundPort => _httpsServer?.port;
   int? get boundLoopbackPort => _loopbackServer?.port;
   ServerCertificateInfo? get certInfo => _certInfo;
 
-  /// Starts the TLS HTTPS server and optional loopback HTTP server.
   Future<void> start({bool startLoopback = true}) async {
     if (_httpsServer != null) return;
 
@@ -105,12 +109,13 @@ class LaptopServer {
         return (request) async {
           try {
             return await innerHandler(request);
+          } on PayloadTooLargeException {
+            return _jsonResponse(413, {'error': 'payload_too_large'});
+          } on FormatException {
+            return _jsonResponse(400, {'error': 'invalid_json'});
           } catch (_) {
-            // Never leak stack traces or internal filesystem paths to clients.
-            return _jsonResponse(
-              500,
-              {'error': 'internal_server_error'},
-            );
+            // Never leak stack traces or internal paths to clients.
+            return _jsonResponse(500, {'error': 'internal_server_error'});
           }
         };
       };
@@ -132,8 +137,7 @@ class LaptopServer {
 
   Handler _requireAuth(Handler inner) {
     return (request) async {
-      final authorized = await _isAuthorized(request);
-      if (!authorized) {
+      if (!await _isAuthorized(request)) {
         return _jsonResponse(401, {'error': 'unauthorized'});
       }
       return inner(request);
@@ -144,8 +148,7 @@ class LaptopServer {
     Future<Response> Function(Request, String) inner,
   ) {
     return (request, hash) async {
-      final authorized = await _isAuthorized(request);
-      if (!authorized) {
+      if (!await _isAuthorized(request)) {
         return _jsonResponse(401, {'error': 'unauthorized'});
       }
       if (!AppConstants.sha256HexPattern.hasMatch(hash)) {
@@ -173,7 +176,7 @@ class LaptopServer {
   }
 
   // ---------------------------------------------------------------------------
-  // Endpoints
+  // Step 0: Health
   // ---------------------------------------------------------------------------
 
   Future<Response> _handleHealth(Request request) async {
@@ -188,54 +191,279 @@ class LaptopServer {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Step 1: Command Queue (MUST RUN FIRST, idempotent)
+  // ---------------------------------------------------------------------------
+
   Future<Response> _handleSyncCommands(Request request) async {
-    if (syncCommandsHandler != null) {
-      return syncCommandsHandler!(request);
+    if (!await db.vaultDao.isSyncEnabled()) {
+      return _jsonResponse(503, {'error': 'sync_paused'});
     }
-    return _jsonResponse(
-      501,
-      {'error': 'sync_commands_not_implemented_yet', 'phase': 5},
-    );
+
+    final body = await readBoundedJsonMap(request);
+    final rawCommands = (body['commands'] as List<dynamic>?) ?? const [];
+    final incomingAckedIds = ((body['acked_cmd_ids'] as List<dynamic>?) ?? const [])
+        .whereType<String>()
+        .toList();
+
+    final deleteService = DeleteFlowService(db: db);
+
+    // Mark laptop's own previously sent commands as acked if phone confirmed them.
+    if (incomingAckedIds.isNotEmpty) {
+      await deleteService.markCommandsAcked(incomingAckedIds);
+    }
+
+    final ackedForPhone = <String>[];
+    for (final entry in rawCommands) {
+      if (entry is! Map<String, dynamic>) continue;
+      final cmdId = entry['cmd_id'];
+      final action = entry['action'];
+      final itemId = entry['item_id'];
+      if (cmdId is! String || action is! String || itemId is! String) continue;
+      if (!CommandAction.all.contains(action)) continue;
+
+      // Idempotent apply: re-receiving a command is a safe no-op that still
+      // returns its cmd_id in acked_cmd_ids in case a prior response dropped.
+      await applyIncomingCommand(
+        db: db,
+        action: action,
+        itemId: itemId,
+        localDeviceRole: DeviceRole.laptop,
+      );
+      ackedForPhone.add(cmdId);
+    }
+
+    final pendingForPhone =
+        await deleteService.getPendingCommandsFor(DeviceRole.phone);
+
+    return _jsonResponse(200, {
+      'acked_cmd_ids': ackedForPhone,
+      'pending_commands': [
+        for (final cmd in pendingForPhone)
+          {
+            'cmd_id': cmd.cmdId,
+            'action': cmd.action,
+            'item_id': cmd.itemId,
+            'target_device': cmd.targetDevice,
+            'created_at': cmd.createdAt,
+          },
+      ],
+    });
   }
+
+  // ---------------------------------------------------------------------------
+  // Step 2: Manifest Diff
+  // ---------------------------------------------------------------------------
 
   Future<Response> _handleSyncManifest(Request request) async {
-    if (syncManifestHandler != null) {
-      return syncManifestHandler!(request);
+    if (!await db.vaultDao.isSyncEnabled()) {
+      return _jsonResponse(503, {'error': 'sync_paused'});
     }
-    return _jsonResponse(
-      501,
-      {'error': 'sync_manifest_not_implemented_yet', 'phase': 5},
+
+    final body = await readBoundedJsonMap(request);
+    final rawItems = (body['items'] as List<dynamic>?) ?? const [];
+    final phoneItems = <SyncItemDto>[];
+    for (final entry in rawItems) {
+      if (entry is Map<String, dynamic>) {
+        phoneItems.add(SyncItemDto.fromJson(entry));
+      }
+    }
+
+    final laptopRows = await db.vaultDao.getAllItems(includeDeleted: true);
+    final laptopItems = laptopRows.map(SyncItemDto.fromVaultItem).toList();
+
+    final diff = computeSyncDiff(
+      phoneItems: phoneItems,
+      laptopItems: laptopItems,
     );
+
+    final neededBlobs = <String>{};
+    final downloadBlobs = <String>{};
+
+    await db.transaction(() async {
+      // Apply Phone -> Laptop updates in parent-before-child order.
+      for (final item in diff.toUpload) {
+        final hash = item.blobHash;
+        final needsBlob =
+            hash != null && hash.isNotEmpty && !await blobStorage.blobExists(hash);
+        if (needsBlob) neededBlobs.add(hash);
+
+        await upsertSyncedItem(
+          db,
+          item,
+          // Keep baseline behind until missing blob is verified in Step 3.
+          lastSyncedVersion: needsBlob ? 0 : item.version,
+        );
+      }
+
+      // Apply Conflict Copies on Laptop too (preserving Phone's content).
+      for (final conflict in diff.conflictCopies) {
+        final hash = conflict.blobHash;
+        final needsBlob =
+            hash != null && hash.isNotEmpty && !await blobStorage.blobExists(hash);
+        if (needsBlob) neededBlobs.add(hash);
+        if (hash != null && hash.isNotEmpty) downloadBlobs.add(hash);
+
+        await upsertSyncedItem(
+          db,
+          conflict,
+          lastSyncedVersion: needsBlob ? 0 : conflict.version,
+        );
+      }
+
+      // Record download blobs & mark already-converged items synced.
+      for (final item in diff.toDownload) {
+        final hash = item.blobHash;
+        if (hash != null && hash.isNotEmpty) {
+          downloadBlobs.add(hash);
+        }
+        await commitItemSyncedVersion(db, item.id, item.version);
+      }
+      for (final item in diff.converged) {
+        await commitItemSyncedVersion(db, item.id, item.version);
+      }
+    });
+
+    return _jsonResponse(200, {
+      'to_download': [for (final i in diff.toDownload) i.toJson()],
+      'conflict_copies': [for (final i in diff.conflictCopies) i.toJson()],
+      'converged_ids': [for (final i in diff.converged) i.id],
+      'needed_blobs': neededBlobs.toList(),
+      'download_blobs': downloadBlobs.toList(),
+    });
   }
 
+  // ---------------------------------------------------------------------------
+  // Step 3: Content-Addressed Blobs
+  // ---------------------------------------------------------------------------
+
   Future<Response> _handlePutBlob(Request request, String hash) async {
-    if (putBlobHandler != null) {
-      return putBlobHandler!(request, hash);
+    if (!await db.vaultDao.isSyncEnabled()) {
+      return _jsonResponse(503, {'error': 'sync_paused'});
     }
-    return _jsonResponse(
-      501,
-      {'error': 'blob_upload_not_implemented_yet', 'phase': 5},
-    );
+
+    final partFile = blobStorage.createStagingFile();
+    final sink = partFile.openWrite();
+    var received = 0;
+    var sinkClosed = false;
+
+    try {
+      await for (final chunk in request.read()) {
+        received += chunk.length;
+        if (received > AppConstants.maxBlobSizeBytes) {
+          throw BlobTooLargeException(
+            maxBytes: AppConstants.maxBlobSizeBytes,
+            receivedBytes: received,
+          );
+        }
+        sink.add(chunk);
+      }
+      await sink.flush();
+      await sink.close();
+      sinkClosed = true;
+
+      final result = await blobStorage.verifyAndPromotePart(partFile, hash);
+
+      // Commit last_synced_version for any item awaiting this verified blob.
+      final matching = await (db.select(db.items)
+            ..where((t) => t.blobHash.equals(hash) & t.isDeleted.equals(0)))
+          .get();
+      for (final item in matching) {
+        if (item.lastSyncedVersion < item.version) {
+          await commitItemSyncedVersion(db, item.id, item.version);
+        }
+      }
+
+      return _jsonResponse(200, {
+        'hash': result.hash,
+        'size_bytes': result.sizeBytes,
+      });
+    } on BlobHashMismatchException {
+      if (!sinkClosed) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      return _jsonResponse(400, {'error': 'blob_hash_mismatch'});
+    } on BlobTooLargeException {
+      if (!sinkClosed) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+      return _jsonResponse(413, {'error': 'blob_too_large'});
+    } catch (_) {
+      if (!sinkClosed) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
   }
 
   Future<Response> _handleGetBlob(Request request, String hash) async {
-    if (getBlobHandler != null) {
-      return getBlobHandler!(request, hash);
+    if (!await db.vaultDao.isSyncEnabled()) {
+      return _jsonResponse(503, {'error': 'sync_paused'});
     }
-    return _jsonResponse(
-      501,
-      {'error': 'blob_download_not_implemented_yet', 'phase': 5},
+
+    if (!await blobStorage.blobExists(hash)) {
+      return _jsonResponse(404, {'error': 'blob_not_found'});
+    }
+    final file = blobStorage.getBlobFile(hash);
+    final stat = await file.stat();
+    return Response.ok(
+      file.openRead(),
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-length': '${stat.size}',
+        'x-localvault-sha256': hash,
+      },
     );
   }
+
+  // ---------------------------------------------------------------------------
+  // Phase 6 Loopback Screenshot Importer (127.0.0.1:8081 only)
+  // ---------------------------------------------------------------------------
 
   Future<Response> _handleImportScreenshot(Request request) async {
     if (importScreenshotHandler != null) {
       return importScreenshotHandler!(request);
     }
-    return _jsonResponse(
-      501,
-      {'error': 'import_screenshot_not_implemented_yet', 'phase': 6},
-    );
+
+    final body = await readBoundedJsonMap(request, maxBytes: 64 * 1024);
+    final rawPath = body['path'];
+    if (rawPath is! String || rawPath.trim().isEmpty) {
+      return _jsonResponse(400, {'error': 'missing_screenshot_path'});
+    }
+
+    try {
+      final item = await screenshotImportService.importScreenshotToVault(
+        rawPath,
+        deleteSourceAfterImport: true,
+      );
+      return _jsonResponse(200, {
+        'id': item.id,
+        'name': item.name,
+        'parent_id': item.parentId,
+        'blob_hash': item.blobHash,
+        'sync_scope': item.syncScope,
+      });
+    } on ScreenshotSecurityException catch (e) {
+      return _jsonResponse(403, {'error': e.message});
+    } on InvalidScreenshotException catch (e) {
+      return _jsonResponse(400, {'error': e.message});
+    }
   }
 
   static Response _jsonResponse(int statusCode, Map<String, dynamic> body) {

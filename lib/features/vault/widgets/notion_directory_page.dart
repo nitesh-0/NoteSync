@@ -7,11 +7,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
 import '../../../core/utils/file_utils.dart';
+import '../../delete_flow/delete_flow_ui.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
 import 'vault_dialogs.dart';
 
-enum _DirRowAction { rename, move }
+enum _DirRowAction { rename, move, reEnableSync, delete }
 
 /// Centered Notion-style workspace / folder directory page.
 /// Displays the editable folder title, inline creation triggers, and sub-pages
@@ -37,6 +38,7 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
   Timer? _renameTimer;
   String? _activeFolderId;
   String? _lastSavedTitle;
+  late final _vaultService = ref.read(vaultServiceProvider);
 
   @override
   void initState() {
@@ -101,10 +103,9 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
     if (folderId == null) return;
     final trimmed = _titleController.text.trim();
     if (trimmed.isEmpty || trimmed == _lastSavedTitle) return;
-    final service = ref.read(vaultServiceProvider);
     _lastSavedTitle = trimmed;
     try {
-      await service.renameItem(folderId, trimmed);
+      await _vaultService.renameItem(folderId, trimmed);
     } catch (_) {
       // Keep UI responsive; next edit will retry.
     }
@@ -586,16 +587,33 @@ class _DirectoryRowState extends ConsumerState<_DirectoryRow> {
                       await ref
                           .read(vaultServiceProvider)
                           .moveItem(item.id, dest.folderId);
+                    } else if (action == _DirRowAction.reEnableSync) {
+                      await triggerReEnableSync(context, ref, item);
+                    } else if (action == _DirRowAction.delete) {
+                      await triggerThreeWayDelete(context, ref, item);
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
                       value: _DirRowAction.rename,
                       child: Text('Rename'),
                     ),
-                    PopupMenuItem(
+                    const PopupMenuItem(
                       value: _DirRowAction.move,
                       child: Text('Move to…'),
+                    ),
+                    if (isLocalOnly)
+                      const PopupMenuItem(
+                        value: _DirRowAction.reEnableSync,
+                        child: Text('Re-enable sync'),
+                      ),
+                    const PopupMenuDivider(),
+                    PopupMenuItem(
+                      value: _DirRowAction.delete,
+                      child: Text(
+                        'Delete…',
+                        style: TextStyle(color: colors.danger),
+                      ),
                     ),
                   ],
                 ),

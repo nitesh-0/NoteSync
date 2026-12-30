@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
 import '../../../core/utils/file_utils.dart';
+import '../../delete_flow/delete_flow_providers.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
 
@@ -56,14 +57,20 @@ class VaultTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
     final selectedFolderId = ref.watch(selectedFolderIdProvider);
     final sidebarVisible = ref.watch(sidebarVisibleProvider);
     final saveState = ref.watch(pageSaveStateProvider);
+    final pendingCount = ref.watch(pendingCommandCountProvider);
 
     final crumbs = buildBreadcrumbPath(
       items,
       selectedItemId ?? selectedFolderId,
     );
 
-    final statusLabel = syncEnabled ? 'Offline' : 'Sync Paused';
-    final statusDotColor = syncEnabled ? colors.iconMuted : colors.danger;
+    final baseStatusLabel = syncEnabled ? 'Offline' : 'Sync Paused';
+    final statusLabel = pendingCount > 0
+        ? '$baseStatusLabel • $pendingCount queued'
+        : baseStatusLabel;
+    final statusDotColor = syncEnabled
+        ? (pendingCount > 0 ? colors.accent : colors.iconMuted)
+        : colors.danger;
 
     return Container(
       height: 44,
@@ -108,6 +115,7 @@ class VaultTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
             const SizedBox(width: 12),
           ],
           InkWell(
+            key: const Key('status_pill_button'),
             borderRadius: BorderRadius.circular(6),
             hoverColor: colors.surfaceHover,
             onTap: onStatusPillTap,

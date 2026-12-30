@@ -50,6 +50,7 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
   final Map<String, TextEditingController> _controllers = {};
   final Map<String, FocusNode> _focusNodes = {};
   List<PageBlock> _blocks = [];
+  late final _vaultService = ref.read(vaultServiceProvider);
 
   Timer? _saveTimer;
   Timer? _titleTimer;
@@ -101,12 +102,11 @@ class NoteEditorPaneState extends ConsumerState<NoteEditorPane> {
       final itemId = _activeItemId!;
       final serialized = PageDocument.serialize(_blocks);
       final title = _titleController.text.trim();
-      final service = ref.read(vaultServiceProvider);
       if (serialized != _lastSavedSerialized) {
-        unawaited(service.saveNoteContent(itemId: itemId, content: serialized));
+        unawaited(_vaultService.saveNoteContent(itemId: itemId, content: serialized));
       }
       if (title.isNotEmpty && title != _lastSavedTitle) {
-        unawaited(service.renameItem(itemId, title));
+        unawaited(_vaultService.renameItem(itemId, title));
       }
     }
     _disposeBlockControllers();

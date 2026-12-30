@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants.dart';
 import '../../../core/storage/app_database.dart';
 import '../../../core/utils/file_utils.dart';
+import '../../delete_flow/delete_flow_ui.dart';
+import '../../pairing/widgets/pairing_settings_modal.dart';
 import '../theme/notion_theme.dart';
 import '../vault_providers.dart';
 import 'vault_dialogs.dart';
@@ -14,6 +16,8 @@ enum _TreeMenuAction {
   importFile,
   rename,
   move,
+  reEnableSync,
+  delete,
 }
 
 /// Notion-style calm left sidebar with instant inline page/folder creation,
@@ -225,15 +229,32 @@ class FolderTreeSidebar extends ConsumerWidget {
               children: [
                 Expanded(
                   child: _SidebarActionRow(
-                    key: const Key('import_root_file_btn'),
-                    icon: Icons.upload_file_outlined,
-                    label: 'Import file',
+                    key: const Key('open_settings_btn'),
+                    icon: Icons.settings_outlined,
+                    label: 'Settings',
                     compact: true,
+                    onTap: () => showSettingsPairingModal(context),
+                  ),
+                ),
+                Tooltip(
+                  message: 'Import file',
+                  child: InkWell(
+                    key: const Key('import_root_file_btn'),
+                    borderRadius: BorderRadius.circular(6),
+                    hoverColor: colors.surfaceHover,
                     onTap: () => _handleImportFile(
                       context,
                       ref,
                       selectedFolderId,
                       onItemActivated: onItemActivated,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(
+                        Icons.upload_file_outlined,
+                        size: 16,
+                        color: colors.textSecondary,
+                      ),
                     ),
                   ),
                 ),
@@ -565,6 +586,23 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
                               label: 'Move to…',
                             ),
                           ),
+                          if (isLocalOnly)
+                            const PopupMenuItem(
+                              value: _TreeMenuAction.reEnableSync,
+                              child: _MenuRow(
+                                icon: Icons.sync_rounded,
+                                label: 'Re-enable sync',
+                              ),
+                            ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: _TreeMenuAction.delete,
+                            child: _MenuRow(
+                              icon: Icons.delete_outline_rounded,
+                              label: 'Delete…',
+                              color: colors.danger,
+                            ),
+                          ),
                         ],
                       ),
                     ],
@@ -602,18 +640,20 @@ class _NotionTreeRowState extends ConsumerState<_NotionTreeRow> {
 class _MenuRow extends StatelessWidget {
   final IconData icon;
   final String label;
-  const _MenuRow({required this.icon, required this.label});
+  final Color? color;
+  const _MenuRow({required this.icon, required this.label, this.color});
 
   @override
   Widget build(BuildContext context) {
     final colors = context.notion;
+    final fg = color ?? colors.textPrimary;
     return Row(
       children: [
-        Icon(icon, size: 16, color: colors.textSecondary),
+        Icon(icon, size: 16, color: color ?? colors.textSecondary),
         const SizedBox(width: 10),
         Text(
           label,
-          style: NotionTheme.inter(size: 13.5, color: colors.textPrimary),
+          style: NotionTheme.inter(size: 13.5, color: fg),
         ),
       ],
     );
@@ -677,6 +717,10 @@ Future<void> _onMenuAction(
       } catch (e) {
         if (context.mounted) _showError(context, e);
       }
+    case _TreeMenuAction.reEnableSync:
+      await triggerReEnableSync(context, ref, item);
+    case _TreeMenuAction.delete:
+      await triggerThreeWayDelete(context, ref, item);
   }
 }
 

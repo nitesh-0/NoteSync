@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants.dart';
 import '../../core/storage/app_database.dart';
+import '../delete_flow/widgets/sync_queue_inspector_modal.dart';
 import 'theme/notion_theme.dart';
 import 'vault_providers.dart';
 import 'widgets/file_viewer_pane.dart';
@@ -135,13 +136,7 @@ class _VaultShellState extends ConsumerState<VaultShell>
               ref.read(sidebarVisibleProvider.notifier).toggle(),
           onBeforeSync: _flushEditorIfActive,
           onStatusPillTap: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'Pending Sync Queue Inspector will be added in Phase 3.',
-                ),
-              ),
-            );
+            showSyncQueueInspectorModal(context);
           },
         );
 

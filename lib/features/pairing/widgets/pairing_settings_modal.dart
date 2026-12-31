@@ -9,6 +9,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../../core/constants.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../export/diagnostics_providers.dart';
+import '../../screenshots/screenshot_providers.dart';
 import '../../sync/sync_providers.dart';
 import '../../vault/theme/notion_theme.dart';
 import '../../vault/vault_providers.dart';
@@ -35,7 +36,24 @@ class _SettingsPairingDialog extends ConsumerStatefulWidget {
 
 class _SettingsPairingDialogState
     extends ConsumerState<_SettingsPairingDialog> {
+  final PageController _pageController = PageController();
   int _tabIndex = 0; // 0 = Pairing, 1 = Diagnostics & Backup
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _selectTab(int next) {
+    if (_tabIndex == next) return;
+    setState(() => _tabIndex = next);
+    _pageController.animateToPage(
+      next,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,14 +65,15 @@ class _SettingsPairingDialogState
     return Dialog(
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 720),
+        constraints: const BoxConstraints(maxWidth: 540),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 12, 10),
+              padding: const EdgeInsets.fromLTRB(22, 18, 12, 14),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Icon(
                     _tabIndex == 1
@@ -62,38 +81,23 @@ class _SettingsPairingDialogState
                         : (isLaptop
                             ? Icons.qr_code_2_rounded
                             : Icons.qr_code_scanner_rounded),
-                    size: 21,
+                    size: 22,
                     color: colors.textPrimary,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _tabIndex == 1
-                              ? 'Settings • Diagnostics & Backup'
-                              : (isLaptop
-                                  ? 'Settings • Pair Phone'
-                                  : 'Settings • Pair Laptop'),
-                          style: NotionTheme.inter(
-                            size: 17,
-                            weight: FontWeight.w600,
-                            color: colors.textPrimary,
-                          ),
-                        ),
-                        Text(
-                          _tabIndex == 1
-                              ? 'Export vault backup, firewall info, and storage health.'
-                              : (isLaptop
-                                  ? 'Scan this QR code from your Android device for pinned HTTPS sync.'
-                                  : 'Scan the QR code shown in LocalVault on your laptop.'),
-                          style: NotionTheme.inter(
-                            size: 12.5,
-                            color: colors.textSecondary,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      _tabIndex == 1
+                          ? 'Settings • Diagnostics & Backup'
+                          : (isLaptop
+                              ? 'Settings • Pair Phone'
+                              : 'Settings • Pair Laptop'),
+                      style: NotionTheme.inter(
+                        size: 17,
+                        weight: FontWeight.w600,
+                        color: colors.textPrimary,
+                        height: 1.2,
+                      ),
                     ),
                   ),
                   IconButton(
@@ -106,7 +110,7 @@ class _SettingsPairingDialogState
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
               child: SegmentedButton<int>(
                 key: const Key('settings_tab_toggle'),
                 showSelectedIcon: false,
@@ -123,18 +127,34 @@ class _SettingsPairingDialogState
                   ),
                 ],
                 selected: {_tabIndex},
-                onSelectionChanged: (s) => setState(() => _tabIndex = s.first),
+                onSelectionChanged: (s) => _selectTab(s.first),
               ),
             ),
             Divider(color: colors.border, height: 1),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(22),
-                child: _tabIndex == 1
-                    ? const _DiagnosticsAndBackupView()
-                    : (isLaptop
-                        ? const _LaptopPairPhoneView()
-                        : const _PhonePairLaptopView()),
+            SizedBox(
+              height: 500,
+              child: PageView(
+                controller: _pageController,
+                onPageChanged: (idx) {
+                  if (_tabIndex != idx) {
+                    setState(() => _tabIndex = idx);
+                  }
+                },
+                children: [
+                  isLaptop
+                      ? const Padding(
+                          padding: EdgeInsets.all(22),
+                          child: _LaptopPairPhoneView(),
+                        )
+                      : const SingleChildScrollView(
+                          padding: EdgeInsets.all(22),
+                          child: _PhonePairLaptopView(),
+                        ),
+                  const SingleChildScrollView(
+                    padding: EdgeInsets.all(22),
+                    child: _DiagnosticsAndBackupView(),
+                  ),
+                ],
               ),
             ),
           ],
@@ -152,7 +172,10 @@ class _LaptopPairPhoneView extends ConsumerStatefulWidget {
       _LaptopPairPhoneViewState();
 }
 
-class _LaptopPairPhoneViewState extends ConsumerState<_LaptopPairPhoneView> {
+class _LaptopPairPhoneViewState extends ConsumerState<_LaptopPairPhoneView>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   List<String> _ips = const [];
   String _selectedIp = '127.0.0.1';
   PairingPayload? _payload;
@@ -207,6 +230,7 @@ class _LaptopPairPhoneViewState extends ConsumerState<_LaptopPairPhoneView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final colors = context.notion;
     final server = ref.watch(laptopServerProvider);
     final isRunning = server?.isRunning ?? false;
@@ -285,7 +309,7 @@ class _LaptopPairPhoneViewState extends ConsumerState<_LaptopPairPhoneView> {
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 28),
 
         // LAN IP Selector
         if (_ips.length > 1) ...[
@@ -318,34 +342,9 @@ class _LaptopPairPhoneViewState extends ConsumerState<_LaptopPairPhoneView> {
           const SizedBox(height: 12),
         ],
 
-        // Details box
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: colors.calloutBg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: colors.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _DetailLine(label: 'Host', value: '${payload.ip}:${payload.port}'),
-              _DetailLine(
-                label: 'Cert SHA-256',
-                value: shortHash(payload.certFingerprint, length: 24),
-                monospace: true,
-              ),
-              _DetailLine(
-                label: 'Token',
-                value: '${shortHash(payload.token, length: 12)}… (256-bit)',
-                monospace: true,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
+        const Spacer(),
 
-        // Copy JSON fallback & Regenerate token
+        // Copy JSON fallback & Regenerate token pinned at bottom end
         Row(
           children: [
             Expanded(
@@ -385,7 +384,10 @@ class _PhonePairLaptopView extends ConsumerStatefulWidget {
       _PhonePairLaptopViewState();
 }
 
-class _PhonePairLaptopViewState extends ConsumerState<_PhonePairLaptopView> {
+class _PhonePairLaptopViewState extends ConsumerState<_PhonePairLaptopView>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   final TextEditingController _jsonController = TextEditingController();
   final TextEditingController _manualIpController = TextEditingController();
   bool _scanning = false;
@@ -444,6 +446,7 @@ class _PhonePairLaptopViewState extends ConsumerState<_PhonePairLaptopView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final colors = context.notion;
     final peers = ref.watch(pairedPeersProvider).value ?? const [];
 
@@ -663,7 +666,10 @@ class _DiagnosticsAndBackupView extends ConsumerStatefulWidget {
 }
 
 class _DiagnosticsAndBackupViewState
-    extends ConsumerState<_DiagnosticsAndBackupView> {
+    extends ConsumerState<_DiagnosticsAndBackupView>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   final TextEditingController _manualIpController = TextEditingController();
   DiagnosticsSnapshot? _snapshot;
   bool _loading = true;
@@ -745,17 +751,14 @@ class _DiagnosticsAndBackupViewState
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final colors = context.notion;
     if (_loading || _snapshot == null) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 48),
-        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-      );
+      return const SizedBox.shrink();
     }
     final snap = _snapshot!;
     final server = ref.watch(laptopServerProvider);
     final port = server?.boundPort ?? snap.serverPort;
-    final ufwCmd = 'sudo ufw allow $port/tcp';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -797,48 +800,7 @@ class _DiagnosticsAndBackupViewState
             ],
           ),
         ),
-        const SizedBox(height: 14),
-
-        // Firewall helper
-        Text(
-          'Ubuntu Firewall (UFW) Command',
-          style: NotionTheme.inter(
-            size: 12.5,
-            weight: FontWeight.w500,
-            color: colors.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: colors.calloutBg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: colors.border),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: SelectableText(
-                  ufwCmd,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Copy UFW command',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.copy_rounded, size: 15),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: ufwCmd));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('UFW command copied')),
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
 
         // Manual IP Override
         Text(
@@ -884,6 +846,29 @@ class _DiagnosticsAndBackupViewState
           ],
         ),
         const SizedBox(height: 18),
+
+        if (Platform.isLinux) ...[
+          SwitchListTile(
+            key: const Key('temp_screenshots_toggle'),
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              'Temp screenshots (RAM only, PC only)',
+              style: NotionTheme.inter(size: 13.5, color: colors.textPrimary),
+            ),
+            subtitle: Text(
+              'Cleared on shutdown; never syncs to phone.',
+              style: NotionTheme.inter(size: 12, color: colors.textSecondary),
+            ),
+            value: ref.watch(tempScreenshotsEnabledProvider).value ?? true,
+            onChanged: (value) async {
+              await ref.read(vaultDaoProvider).setSetting(
+                    SettingKey.tempScreenshotsEnabled,
+                    value ? 'true' : 'false',
+                  );
+            },
+          ),
+          const SizedBox(height: 10),
+        ],
 
         // Actions
         FilledButton.icon(

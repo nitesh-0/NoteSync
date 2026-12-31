@@ -170,14 +170,16 @@ void main() {
       await tester.tap(find.text('Diagnostics & Backup'));
       for (var i = 0; i < 40; i++) {
         await tester.pump(const Duration(milliseconds: 25));
-        if (find.text('sudo ufw allow 8080/tcp').evaluate().isNotEmpty) break;
+        if (find.byKey(const Key('export_vault_btn')).evaluate().isNotEmpty) {
+          break;
+        }
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
       }
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.text('sudo ufw allow 8080/tcp'), findsOneWidget);
+      expect(find.text('sudo ufw allow 8080/tcp'), findsNothing);
       expect(find.byKey(const Key('export_vault_btn')), findsOneWidget);
       expect(find.byKey(const Key('run_blob_gc_btn')), findsOneWidget);
 

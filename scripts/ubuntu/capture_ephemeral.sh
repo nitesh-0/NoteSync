@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Restrict default file permissions so temp screenshots in /tmp are private.
+# Restrict default file permissions so temp screenshots in RAM are private.
 umask 077
 
-SHOT_DIR="/tmp/ephemeral_screenshots"
-KEEP_DIR="${HOME}/Pictures/Screenshots"
-IMPORT_URL="http://127.0.0.1:8081/local/import-screenshot"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHOT_DIR="${XDG_RUNTIME_DIR:-/tmp}/localvault_temp_shots"
 
 # Ensure directory exists and is owned by current user with 0700 permissions.
 if [ -L "$SHOT_DIR" ]; then
@@ -16,21 +15,55 @@ fi
 mkdir -p "$SHOT_DIR"
 chmod 700 "$SHOT_DIR"
 
+FULL_MODE=0
+if [ "${1:-}" = "--full" ]; then
+  FULL_MODE=1
+fi
+
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 SHOT_PATH="${SHOT_DIR}/shot_${TIMESTAMP}.png"
 
-# Capture interactive area screenshot (X11/Wayland fallbacks).
-if command -v gnome-screenshot >/dev/null 2>&1; then
-  gnome-screenshot -a -f "$SHOT_PATH"
-elif command -v spectacle >/dev/null 2>&1; then
-  spectacle -r -b -n -o "$SHOT_PATH"
-elif command -v grim >/dev/null 2>&1 && command -v slurp >/dev/null 2>&1; then
-  GEOM="$(slurp)"
-  [ -n "$GEOM" ] || exit 0
-  grim -g "$GEOM" "$SHOT_PATH"
-else
-  notify-send "LocalVault Screenshot" "No screenshot tool found. Install gnome-screenshot, spectacle, or grim+slurp."
-  exit 1
+# Prefer the native Wayland XDG Desktop Portal (works on Ubuntu 25.10 / GNOME 49
+# where legacy `gnome-screenshot -a` silently no-ops).
+CAPTURED=0
+if [ -f "${SCRIPT_DIR}/capture_portal.py" ] && \
+   python3 -c "import dbus, gi" >/dev/null 2>&1; then
+  if [ "$FULL_MODE" -eq 1 ]; then
+    if python3 "${SCRIPT_DIR}/capture_portal.py" "$SHOT_PATH" --full; then
+      CAPTURED=1
+    fi
+  else
+    if python3 "${SCRIPT_DIR}/capture_portal.py" "$SHOT_PATH"; then
+      CAPTURED=1
+    fi
+  fi
+fi
+
+if [ "$CAPTURED" -eq 0 ]; then
+  if command -v spectacle >/dev/null 2>&1; then
+    if [ "$FULL_MODE" -eq 1 ]; then
+      spectacle -f -b -n -o "$SHOT_PATH"
+    else
+      spectacle -r -b -n -o "$SHOT_PATH"
+    fi
+  elif command -v grim >/dev/null 2>&1; then
+    if [ "$FULL_MODE" -eq 1 ]; then
+      grim "$SHOT_PATH"
+    elif command -v slurp >/dev/null 2>&1; then
+      GEOM="$(slurp)"
+      [ -n "$GEOM" ] || exit 0
+      grim -g "$GEOM" "$SHOT_PATH"
+    fi
+  elif command -v gnome-screenshot >/dev/null 2>&1; then
+    if [ "$FULL_MODE" -eq 1 ]; then
+      gnome-screenshot -f "$SHOT_PATH"
+    else
+      gnome-screenshot -a -f "$SHOT_PATH"
+    fi
+  else
+    notify-send "NoteSync Screenshot" "No working screenshot tool found."
+    exit 1
+  fi
 fi
 
 # Exit silently if user cancelled the area selection.
@@ -52,41 +85,10 @@ elif command -v xclip >/dev/null 2>&1; then
   xclip -selection clipboard -t image/png -i "$SHOT_PATH"
 fi
 
-# Show interactive notification with Keep Permanently / Save & Sync actions.
-ACTION=""
+# Show a quick non-blocking notification (actions live in NoteSync's drawer).
 if command -v notify-send >/dev/null 2>&1; then
-  ACTION="$(notify-send \
-    --app-name="LocalVault" \
-    --wait \
-    --action="keep=Keep Permanently" \
-    --action="sync=Save & Sync to Phone" \
-    "Temp screenshot copied" \
-    "Auto-deletes after 24h or reboot." || true)"
+  notify-send \
+    --app-name="NoteSync" \
+    "Temp screenshot saved in RAM" \
+    "Copied to clipboard. Cleared automatically on shutdown." >/dev/null 2>&1 || true
 fi
-
-case "$ACTION" in
-  keep)
-    mkdir -p "$KEEP_DIR"
-    DEST="${KEEP_DIR}/$(basename "$SHOT_PATH")"
-    if [ -e "$DEST" ]; then
-      DEST="${KEEP_DIR}/shot_${TIMESTAMP}_$$.png"
-    fi
-    mv "$SHOT_PATH" "$DEST"
-    notify-send --app-name="LocalVault" "Saved permanently" "$DEST" || true
-    ;;
-  sync)
-    JSON_PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"path": sys.argv[1]}))' "$SHOT_PATH")"
-    if HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
-      -X POST "$IMPORT_URL" \
-      -H "Content-Type: application/json" \
-      -d "$JSON_PAYLOAD")"; then
-      if [ "$HTTP_CODE" = "200" ]; then
-        notify-send --app-name="LocalVault" "Synced to /Screenshots" "Added to LocalVault for phone sync." || true
-      else
-        notify-send --app-name="LocalVault" "Import failed (HTTP $HTTP_CODE)" "You can promote it from the Temp Screenshots drawer." || true
-      fi
-    else
-      notify-send --app-name="LocalVault" "LocalVault not running" "Open LocalVault and promote from Temp Screenshots drawer." || true
-    fi
-    ;;
-esac

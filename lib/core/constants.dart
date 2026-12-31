@@ -77,4 +77,6 @@ class SettingKey {
   static const String syncEnabled = 'sync_enabled';
   static const String manualIp = 'manual_ip';
   static const String homePageId = 'home_page_id';
+  static const String themeMode = 'theme_mode';
+  static const String tempScreenshotsEnabled = 'temp_screenshots_enabled';
 }

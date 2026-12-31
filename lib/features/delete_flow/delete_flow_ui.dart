@@ -12,8 +12,8 @@ import 'widgets/delete_confirmation_dialog.dart';
 
 /// Opens the 3-way delete dialog for [item], runs the transactional delete +
 /// command queue write, clears active selection if deleted locally, and shows
-/// brief status feedback.
-Future<void> triggerThreeWayDelete(
+/// brief status feedback. Returns `true` if [item] was deleted locally.
+Future<bool> triggerThreeWayDelete(
   BuildContext context,
   WidgetRef ref,
   VaultItem item,
@@ -25,7 +25,7 @@ Future<void> triggerThreeWayDelete(
     final ids = await dao.getSubtreeIds(item.id, includeDeleted: false);
     descendantCount = (ids.length - 1).clamp(0, 999999);
   }
-  if (!context.mounted) return;
+  if (!context.mounted) return false;
 
   final mode = await showThreeWayDeleteDialog(
     context,
@@ -33,7 +33,7 @@ Future<void> triggerThreeWayDelete(
     currentDeviceRole: role,
     descendantCount: descendantCount,
   );
-  if (mode == null) return;
+  if (mode == null) return false;
 
   try {
     final result = await ref.read(deleteFlowServiceProvider).executeDelete(
@@ -72,12 +72,14 @@ Future<void> triggerThreeWayDelete(
         ..showSnackBar(SnackBar(content: Text(msg)));
     }
     ref.read(syncSchedulerProvider).scheduleDebouncedSync();
+    return result.deletedLocally;
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Delete failed: $e')),
       );
     }
+    return false;
   }
 }
 

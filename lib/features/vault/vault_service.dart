@@ -46,16 +46,36 @@ class VaultService {
   }
 
   /// Returns the persistent root Home page (creating it on first open so Home
-  /// is the single top-level root page in LocalVault). Also adopts any legacy
-  /// root-level pages/files (excluding `/Screenshots`) under `Home` so nothing
-  /// floats outside the Home hierarchy.
+  /// is the single top-level root page in LocalVault).
+  ///
+  /// Sync-safe and cycle-safe:
+  /// - If multiple `Home` root notes exist after pairing two devices, picks a
+  ///   single deterministic root `Home` note and never moves another `Home`
+  ///   page into a cycle.
+  /// - Never throws out of startup if adopting a legacy orphan would conflict
+  ///   with an existing parent hierarchy.
   Future<VaultItem> ensureHomePage() async {
     VaultItem? home;
     final existingId = await dao.getSetting('home_page_id');
     if (existingId != null && existingId.isNotEmpty) {
       final item = await dao.getItemById(existingId);
-      if (item != null && item.isDeleted == 0) {
+      if (item != null && item.isDeleted == 0 && item.type == 'note') {
         home = item;
+      }
+    }
+
+    final rootItems = await dao.getChildren(null);
+
+    // If our stored Home pointer was nested under another page during sync,
+    // prefer an actual root Home note if one exists.
+    if (home == null || home.parentId != null) {
+      final rootHomes = rootItems
+          .where((item) => item.type == 'note' && item.name == 'Home')
+          .toList()
+        ..sort((a, b) => a.id.compareTo(b.id));
+      if (rootHomes.isNotEmpty) {
+        home = rootHomes.first;
+        await dao.setSetting('home_page_id', home.id);
       }
     }
 
@@ -72,15 +92,36 @@ class VaultService {
       await dao.setSetting('home_page_id', home.id);
     }
 
-    // Ensure every other root-level page/file starts inside Home.
-    final rootItems = await dao.getChildren(null);
-    for (final item in rootItems) {
-      if (item.id == home.id) continue;
-      if (item.type == 'folder' && item.name == 'Screenshots') continue;
-      await dao.moveItem(item.id, home.id);
+    // Adopt any legacy non-Home root items (excluding `/Screenshots`) under
+    // Home without ever creating a cycle or failing startup.
+    final currentHome = home;
+    final homeSubtree = await dao.getSubtreeIds(
+      currentHome.id,
+      includeDeleted: true,
+    );
+    final homeAncestors = <String>{currentHome.id};
+    String? cursor = currentHome.parentId;
+    while (cursor != null && homeAncestors.add(cursor)) {
+      final parent = await dao.getItemById(cursor);
+      cursor = parent?.parentId;
     }
 
-    return home;
+    for (final item in rootItems) {
+      if (item.id == currentHome.id) continue;
+      if (item.type == 'folder' && item.name == 'Screenshots') continue;
+      // Never nest another synced root Home page or an ancestor of Home.
+      if (item.type == 'note' && item.name == 'Home') continue;
+      if (homeAncestors.contains(item.id) || homeSubtree.contains(item.id)) {
+        continue;
+      }
+      try {
+        await dao.moveItem(item.id, currentHome.id);
+      } catch (_) {
+        // Ignore non-fatal hierarchy conflicts during startup recovery.
+      }
+    }
+
+    return currentHome;
   }
 
   /// Creates a clean free-text page immediately (no modal prompt) for Notion-
@@ -150,7 +191,7 @@ class FileImportService {
   Future<VaultItem?> pickAndImportFile({
     String? parentId,
     FileType type = FileType.any,
-    String dialogTitle = 'Import File into LocalVault',
+    String dialogTitle = 'Import File into NoteSync',
   }) async {
     final picked = await FilePicker.pickFile(
       dialogTitle: dialogTitle,

@@ -24,10 +24,20 @@ class InvalidScreenshotException implements Exception {
   String toString() => 'InvalidScreenshotException: $message';
 }
 
-/// Manages Ubuntu ephemeral screenshots in `/tmp/ephemeral_screenshots/` and
-/// secure promotion into either `~/Pictures/Screenshots/` (permanent) or the
-/// LocalVault `/Screenshots` folder (`sync_scope = 'both'`).
+/// Manages Linux-only ephemeral screenshots inside a private RAM-backed buffer
+/// (`$XDG_RUNTIME_DIR/localvault_temp_shots`, falling back to
+/// `/tmp/ephemeral_screenshots/`) that is automatically wiped on shutdown.
+///
+/// Saved vault copies are strictly PC-only (`sync_scope = 'laptop_only'`).
 class ScreenshotImportService {
+  static String resolveDefaultTempDirPath() {
+    final xdgRuntime = Platform.environment['XDG_RUNTIME_DIR'];
+    if (xdgRuntime != null && xdgRuntime.isNotEmpty) {
+      return p.join(xdgRuntime, 'localvault_temp_shots');
+    }
+    return '/tmp/ephemeral_screenshots';
+  }
+
   static const String defaultTempDirPath = '/tmp/ephemeral_screenshots';
   static const String vaultFolderName = 'Screenshots';
   static const int maxScreenshotBytes = 50 * 1024 * 1024; // 50 MiB
@@ -46,7 +56,7 @@ class ScreenshotImportService {
     Directory? tempScreenshotsDir,
     Directory? permanentScreenshotsDir,
   })  : tempScreenshotsDir =
-            tempScreenshotsDir ?? Directory(defaultTempDirPath),
+            tempScreenshotsDir ?? Directory(resolveDefaultTempDirPath()),
         permanentScreenshotsDir = permanentScreenshotsDir ??
             Directory(
               p.join(
@@ -141,12 +151,93 @@ class ScreenshotImportService {
     return resolvedFile;
   }
 
+  /// Ensures the private RAM-backed buffer directory exists (`0700`, never symlink).
+  Future<Directory> ensureBufferDir() async {
+    final type = await FileSystemEntity.type(
+      tempScreenshotsDir.path,
+      followLinks: false,
+    );
+    if (type == FileSystemEntityType.link) {
+      throw ScreenshotSecurityException(
+        'Refusing to use symlinked screenshot buffer directory.',
+      );
+    }
+    if (!await tempScreenshotsDir.exists()) {
+      await tempScreenshotsDir.create(recursive: true);
+    }
+    if (Platform.isLinux || Platform.isMacOS) {
+      try {
+        await Process.run('chmod', ['700', tempScreenshotsDir.path]);
+      } catch (_) {}
+    }
+    return tempScreenshotsDir;
+  }
+
+  /// Reads a PNG screenshot directly from the Linux clipboard (Wayland
+  /// `wl-paste` or X11 `xclip`) and stores it ONLY inside the private RAM-backed
+  /// buffer directory. Returns `null` if no PNG image is in the clipboard.
+  Future<File?> saveClipboardPngToBuffer() async {
+    if (!Platform.isLinux) return null;
+    final dir = await ensureBufferDir();
+
+    ProcessResult? res;
+    final isWayland = (Platform.environment['WAYLAND_DISPLAY'] ?? '').isNotEmpty ||
+        Platform.environment['XDG_SESSION_TYPE'] == 'wayland';
+    if (isWayland) {
+      try {
+        res = await Process.run(
+          'wl-paste',
+          ['--type', 'image/png'],
+          stdoutEncoding: null,
+        );
+      } catch (_) {}
+    }
+    if (res == null || res.exitCode != 0) {
+      try {
+        res = await Process.run(
+          'xclip',
+          ['-selection', 'clipboard', '-t', 'image/png', '-o'],
+          stdoutEncoding: null,
+        );
+      } catch (_) {}
+    }
+
+    if (res == null || res.exitCode != 0) return null;
+    final rawOut = res.stdout;
+    if (rawOut is! List<int> || rawOut.length < _pngMagicBytes.length) {
+      return null;
+    }
+    if (rawOut.length > maxScreenshotBytes) {
+      throw InvalidScreenshotException('Clipboard image exceeds 50 MiB limit.');
+    }
+    for (var i = 0; i < _pngMagicBytes.length; i++) {
+      if (rawOut[i] != _pngMagicBytes[i]) return null;
+    }
+
+    final now = DateTime.now();
+    final ts =
+        '${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    var dest = File(p.join(dir.path, 'shot_$ts.png'));
+    var counter = 2;
+    while (await dest.exists()) {
+      dest = File(p.join(dir.path, 'shot_${ts}_$counter.png'));
+      counter++;
+    }
+    await dest.writeAsBytes(rawOut, flush: true);
+    try {
+      await Process.run('chmod', ['600', dest.path]);
+    } catch (_) {}
+    return dest;
+  }
+
   /// Imports a validated ephemeral screenshot into LocalVault's `/Screenshots`
-  /// folder with `sync_scope = 'both'`. Optionally deletes the temp copy after
-  /// verified storage.
+  /// folder as PC-only (`sync_scope = 'laptop_only'`). Optionally deletes the
+  /// temp copy after verified storage.
   Future<VaultItem> importScreenshotToVault(
     String rawPath, {
     bool deleteSourceAfterImport = true,
+    String syncScope = SyncScope.laptopOnly,
   }) async {
     final validatedFile = await validateTempScreenshotPath(rawPath);
     final displayName = sanitizeDisplayName(p.basename(validatedFile.path));
@@ -162,7 +253,7 @@ class ScreenshotImportService {
       sizeBytes: written.sizeBytes,
       parentId: folder.id,
       mimeType: 'image/png',
-      syncScope: SyncScope.both,
+      syncScope: syncScope,
     );
 
     if (deleteSourceAfterImport) {
@@ -209,6 +300,20 @@ class ScreenshotImportService {
     }
   }
 
+  /// Copies a validated temp screenshot image directly to the OS clipboard so
+  /// the user can paste it into any app anytime.
+  Future<bool> copyScreenshotToClipboard(File tempFile) async {
+    if (!Platform.isLinux) return false;
+    final validated = await validateTempScreenshotPath(tempFile.path);
+    final isWayland = (Platform.environment['WAYLAND_DISPLAY'] ?? '').isNotEmpty ||
+        Platform.environment['XDG_SESSION_TYPE'] == 'wayland';
+    final cmd = isWayland
+        ? 'wl-copy --type image/png < "\$1"'
+        : 'xclip -selection clipboard -t image/png -i "\$1"';
+    final res = await Process.run('sh', ['-c', cmd, 'sh', validated.path]);
+    return res.exitCode == 0;
+  }
+
   /// Immediately deletes a temp screenshot strictly inside [tempScreenshotsDir].
   Future<void> deleteTempScreenshot(File tempFile) async {
     final canonicalRoot = await tempScreenshotsDir.resolveSymbolicLinks();
@@ -234,7 +339,7 @@ class ScreenshotImportService {
     if (existing != null) return existing;
     return db.vaultDao.createFolder(
       name: vaultFolderName,
-      syncScope: SyncScope.both,
+      syncScope: SyncScope.laptopOnly,
     );
   }
 }

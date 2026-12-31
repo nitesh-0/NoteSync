@@ -45,9 +45,9 @@ class _ThreeWayDeleteDialog extends StatelessWidget {
     return Dialog(
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
+        constraints: const BoxConstraints(maxWidth: 460),
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(28),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -82,7 +82,7 @@ class _ThreeWayDeleteDialog extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 28),
               _DeleteOptionCard(
                 key: const Key('delete_here_only_option'),
                 icon: Icons.phonelink_erase_outlined,
@@ -91,7 +91,7 @@ class _ThreeWayDeleteDialog extends StatelessWidget {
                 onTap: () =>
                     Navigator.of(context).pop(DeleteMode.deleteHereOnly),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 16),
               _DeleteOptionCard(
                 key: const Key('delete_other_only_option'),
                 icon: Icons.laptop_chromebook_outlined,
@@ -100,7 +100,7 @@ class _ThreeWayDeleteDialog extends StatelessWidget {
                 onTap: () =>
                     Navigator.of(context).pop(DeleteMode.deleteOnOtherOnly),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 16),
               _DeleteOptionCard(
                 key: const Key('delete_both_option'),
                 icon: Icons.delete_forever_outlined,
@@ -109,7 +109,7 @@ class _ThreeWayDeleteDialog extends StatelessWidget {
                 destructive: true,
                 onTap: () => Navigator.of(context).pop(DeleteMode.deleteOnBoth),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 22),
               Align(
                 alignment: Alignment.centerRight,
                 child: MouseRegion(
@@ -168,9 +168,11 @@ class _DeleteOptionCardState extends State<_DeleteOptionCard> {
         : colors.calloutBg;
     final border = _hover
         ? (widget.destructive
-            ? colors.danger.withValues(alpha: 0.4)
-            : colors.borderStrong)
-        : colors.border;
+            ? colors.danger.withValues(alpha: 0.7)
+            : colors.textSecondary.withValues(alpha: 0.6))
+        : (widget.destructive
+            ? colors.danger.withValues(alpha: 0.35)
+            : colors.borderStrong);
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -179,11 +181,11 @@ class _DeleteOptionCardState extends State<_DeleteOptionCard> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: border),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border, width: 1.5),
           ),
           child: Row(
             children: [

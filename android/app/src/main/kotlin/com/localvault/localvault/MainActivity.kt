@@ -2,6 +2,7 @@ package com.localvault.localvault
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -43,6 +44,17 @@ class MainActivity : FlutterActivity() {
                         } catch (e: Exception) {
                             result.error("MULTICAST_ERROR", e.message, null)
                         }
+                    }
+
+                    "getDeviceName" -> {
+                        val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+                        val model = Build.MODEL?.trim().orEmpty()
+                        val name = when {
+                            model.isEmpty() -> manufacturer.ifEmpty { "Android Phone" }
+                            manufacturer.isEmpty() || model.lowercase().startsWith(manufacturer.lowercase()) -> model
+                            else -> "${manufacturer.replaceFirstChar { it.uppercase() }} $model"
+                        }
+                        result.success(name)
                     }
 
                     else -> result.notImplemented()

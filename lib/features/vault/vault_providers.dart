@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:open_filex/open_filex.dart';
 
+import '../../core/constants.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/storage/blob_storage.dart';
 import '../../core/utils/file_utils.dart';
@@ -153,17 +156,34 @@ final sidebarVisibleProvider = NotifierProvider<SidebarVisibleNotifier, bool>(
   SidebarVisibleNotifier.new,
 );
 
-/// Light / dark / system theme toggle persisted in-memory for the session
-/// (easy to persist to `app_settings` if desired without changing schema).
+/// Overridden at startup in `main.dart` with the persisted theme preference.
+final initialThemeModeProvider = Provider<ThemeMode>((ref) => ThemeMode.light);
+
+/// Light / dark theme toggle persisted to `app_settings`.
 class ThemeModeNotifier extends Notifier<ThemeMode> {
   @override
-  ThemeMode build() => ThemeMode.light;
+  ThemeMode build() => ref.watch(initialThemeModeProvider);
 
   void toggle() {
-    state = state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    setMode(state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
   }
 
-  void setMode(ThemeMode mode) => state = mode;
+  void setMode(ThemeMode mode) {
+    state = mode;
+    try {
+      unawaited(
+        ref
+            .read(vaultDaoProvider)
+            .setSetting(
+              SettingKey.themeMode,
+              mode == ThemeMode.dark ? 'dark' : 'light',
+            )
+            .catchError((_) {}),
+      );
+    } catch (_) {
+      // Safe fallback in isolated widget tests without overridden DB.
+    }
+  }
 }
 
 final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(

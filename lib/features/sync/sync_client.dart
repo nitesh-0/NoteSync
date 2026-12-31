@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/constants.dart';
 import '../../core/security/tls_manager.dart';
@@ -56,7 +57,29 @@ class SyncClient {
   final MdnsService mdnsService;
   final Duration requestTimeout;
 
+  static const MethodChannel _deviceChannel =
+      MethodChannel('com.localvault/multicast');
+  String? _cachedDeviceName;
+
   bool _syncInFlight = false;
+
+  Future<String> _resolveLocalDeviceName() async {
+    if (_cachedDeviceName != null) return _cachedDeviceName!;
+    if (Platform.isAndroid) {
+      try {
+        final name = await _deviceChannel.invokeMethod<String>('getDeviceName');
+        if (name != null && name.trim().isNotEmpty) {
+          _cachedDeviceName = name.trim();
+          return _cachedDeviceName!;
+        }
+      } catch (_) {}
+    }
+    final host = Platform.localHostname.trim();
+    _cachedDeviceName = host.isNotEmpty
+        ? host
+        : (Platform.isAndroid ? 'Android Phone' : 'LocalVault Device');
+    return _cachedDeviceName!;
+  }
 
   SyncClient({
     required this.db,
@@ -226,12 +249,14 @@ class SyncClient {
       // -----------------------------------------------------------------------
       final phoneRows = await db.vaultDao.getAllItems(includeDeleted: true);
       final phoneDtos = phoneRows.map(SyncItemDto.fromVaultItem).toList();
+      final localDeviceName = await _resolveLocalDeviceName();
 
       final manifestRes = await _postJson(
         client,
         baseUri.replace(path: '/sync/manifest'),
         token: peer.sharedToken,
         body: {
+          'device_name': localDeviceName,
           'items': [for (final item in phoneDtos) item.toJson()],
         },
       );

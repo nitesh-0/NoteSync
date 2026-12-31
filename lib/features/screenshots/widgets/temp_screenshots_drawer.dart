@@ -4,13 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
-import '../../../core/utils/file_utils.dart';
+import '../../../core/constants.dart';
 import '../../vault/theme/notion_theme.dart';
 import '../../vault/vault_providers.dart';
 import '../screenshot_providers.dart';
 
-/// Opens the Linux-only Temp Screenshots drawer modal listing ephemeral PNGs
-/// from `/tmp/ephemeral_screenshots/` with one-click promote/delete actions.
+/// Opens the Linux-only Temp Screenshots grid modal styled like Ubuntu Files:
+/// clean thumbnails with filenames below and a single hover "Keep permanently"
+/// icon that moves a shot from the RAM buffer to `~/Pictures/Screenshots/`.
 Future<void> showTempScreenshotsDrawer(BuildContext context) {
   return showDialog<void>(
     context: context,
@@ -50,14 +51,17 @@ class _TempScreenshotsDialogState
   }
 
   Future<void> _keepPermanently(File file) async {
+    if (_busyPath != null) return;
     setState(() => _busyPath = file.path);
     try {
       final dest =
           await ref.read(screenshotImportServiceProvider).keepPermanently(file);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Saved permanently: ${p.basename(dest.path)}')),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text('Saved permanently: ${p.basename(dest.path)}')),
+          );
       }
       await _refresh();
     } catch (e) {
@@ -71,110 +75,173 @@ class _TempScreenshotsDialogState
     }
   }
 
-  Future<void> _syncToVault(File file) async {
-    setState(() => _busyPath = file.path);
-    try {
-      final item = await ref
-          .read(screenshotImportServiceProvider)
-          .importScreenshotToVault(file.path);
-      if (item.parentId != null) {
-        ref.read(expandedFoldersProvider.notifier).expand(item.parentId!);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Added "${item.name}" to /Screenshots for sync.'),
-          ),
-        );
-      }
-      await _refresh();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Import failed: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busyPath = null);
-    }
-  }
-
-  Future<void> _deleteNow(File file) async {
-    setState(() => _busyPath = file.path);
-    try {
-      await ref
-          .read(screenshotImportServiceProvider)
-          .deleteTempScreenshot(file);
-      await _refresh();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Delete failed: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busyPath = null);
-    }
+  void _openPreview(File file) {
+    showDialog<void>(
+      context: context,
+      builder: (previewContext) => Dialog(
+        insetPadding: const EdgeInsets.all(24),
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: [
+            InteractiveViewer(
+              minScale: 0.25,
+              maxScale: 5.0,
+              child: Center(child: Image.file(file, fit: BoxFit.contain)),
+            ),
+            Positioned(
+              top: 10,
+              left: 16,
+              right: 10,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      p.basename(file.path),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: NotionTheme.inter(
+                        size: 14,
+                        weight: FontWeight.w500,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    onPressed: () => Navigator.of(previewContext).pop(),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.notion;
+    final enabled = ref.watch(tempScreenshotsEnabledProvider).value ?? true;
 
     return Dialog(
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680, maxHeight: 580),
+        constraints: const BoxConstraints(maxWidth: 760, maxHeight: 560),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 12, 14),
+              padding: const EdgeInsets.fromLTRB(22, 16, 12, 14),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Icon(Icons.photo_library_outlined,
-                      size: 20, color: colors.textPrimary),
+                  Icon(
+                    Icons.photo_library_outlined,
+                    size: 21,
+                    color: colors.textPrimary,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Temp Screenshots',
-                          style: NotionTheme.inter(
-                            size: 17,
-                            weight: FontWeight.w600,
-                            color: colors.textPrimary,
-                          ),
-                        ),
-                        Text(
-                          '/tmp/ephemeral_screenshots/ — auto-deleted on reboot or after 24h',
-                          style: NotionTheme.inter(
-                            size: 12,
-                            color: colors.textSecondary,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      'Temp Screenshots',
+                      style: NotionTheme.inter(
+                        size: 17,
+                        weight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
                     ),
                   ),
+                  Tooltip(
+                    message: enabled
+                        ? 'Turn off Temp Screenshots (re-enable in Settings)'
+                        : 'Turn on Temp Screenshots',
+                    child: SizedBox(
+                      height: 30,
+                      child: FittedBox(
+                        child: Switch(
+                          key: const Key('temp_screenshots_drawer_toggle'),
+                          mouseCursor: SystemMouseCursors.click,
+                          value: enabled,
+                          activeThumbColor: Colors.white,
+                          activeTrackColor: colors.accent,
+                          inactiveThumbColor: Colors.white,
+                          inactiveTrackColor: colors.borderStrong,
+                          trackOutlineColor:
+                              WidgetStateProperty.all(Colors.transparent),
+                          onChanged: (value) async {
+                            await ref.read(vaultDaoProvider).setSetting(
+                                  SettingKey.tempScreenshotsEnabled,
+                                  value ? 'true' : 'false',
+                                );
+                            if (value && mounted) {
+                              await _refresh();
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
                   IconButton(
                     tooltip: 'Refresh',
-                    onPressed: _refresh,
-                    icon: Icon(Icons.refresh_rounded,
-                        size: 18, color: colors.textSecondary),
+                    onPressed: enabled ? _refresh : null,
+                    icon: Icon(
+                      Icons.refresh_rounded,
+                      size: 19,
+                      color: colors.textSecondary,
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: Icon(Icons.close_rounded,
-                        size: 19, color: colors.textSecondary),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 19,
+                      color: colors.textSecondary,
+                    ),
                   ),
                 ],
               ),
             ),
             Divider(color: colors.border, height: 1),
             Expanded(
-              child: _loading
+              child: !enabled
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.visibility_off_outlined,
+                              size: 36,
+                              color: colors.iconMuted,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Temp screenshots turned off',
+                              style: NotionTheme.inter(
+                                size: 14.5,
+                                weight: FontWeight.w500,
+                                color: colors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'You can turn it back on in Settings → Diagnostics & Backup.',
+                              textAlign: TextAlign.center,
+                              style: NotionTheme.inter(
+                                size: 12.5,
+                                color: colors.textTertiary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : _loading
                   ? const Center(
                       child: SizedBox(
                         width: 20,
@@ -189,8 +256,11 @@ class _TempScreenshotsDialogState
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(Icons.screenshot_monitor_outlined,
-                                    size: 34, color: colors.iconMuted),
+                                Icon(
+                                  Icons.screenshot_monitor_outlined,
+                                  size: 36,
+                                  color: colors.iconMuted,
+                                ),
                                 const SizedBox(height: 10),
                                 Text(
                                   'No temporary screenshots',
@@ -200,143 +270,152 @@ class _TempScreenshotsDialogState
                                     color: colors.textSecondary,
                                   ),
                                 ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'Run scripts/ubuntu/capture_ephemeral.sh to capture an auto-expiring screenshot.',
-                                  textAlign: TextAlign.center,
-                                  style: NotionTheme.inter(
-                                    size: 12.5,
-                                    color: colors.textTertiary,
-                                  ),
-                                ),
                               ],
                             ),
                           ),
                         )
-                      : ListView.separated(
-                          padding: const EdgeInsets.all(16),
+                      : GridView.builder(
+                          padding: const EdgeInsets.all(20),
+                          gridDelegate:
+                              const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 128,
+                            mainAxisSpacing: 14,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 0.9,
+                          ),
                           itemCount: _files.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 10),
                           itemBuilder: (context, index) {
                             final file = _files[index];
-                            final busy = _busyPath == file.path;
-                            final stat = file.statSync();
-                            return Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: colors.calloutBg,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: colors.border),
-                              ),
-                              child: Row(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: Image.file(
-                                      file,
-                                      width: 84,
-                                      height: 60,
-                                      fit: BoxFit.cover,
-                                      errorBuilder: (_, _, _) => Container(
-                                        width: 84,
-                                        height: 60,
-                                        color: colors.surfaceHover,
-                                        child: Icon(
-                                          Icons.broken_image_outlined,
-                                          color: colors.iconMuted,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          p.basename(file.path),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: NotionTheme.inter(
-                                            size: 13.5,
-                                            weight: FontWeight.w500,
-                                            color: colors.textPrimary,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${formatBytes(stat.size)} • ${formatUpdatedAt(stat.modified.millisecondsSinceEpoch)}',
-                                          style: NotionTheme.inter(
-                                            size: 12,
-                                            color: colors.textTertiary,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 6,
-                                          children: [
-                                            OutlinedButton.icon(
-                                              key: Key('shot_keep_$index'),
-                                              style: OutlinedButton.styleFrom(
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                              ),
-                                              icon: const Icon(
-                                                Icons.bookmark_add_outlined,
-                                                size: 14,
-                                              ),
-                                              label: const Text('Keep Permanently'),
-                                              onPressed: busy
-                                                  ? null
-                                                  : () => _keepPermanently(file),
-                                            ),
-                                            FilledButton.icon(
-                                              key: Key('shot_sync_$index'),
-                                              style: FilledButton.styleFrom(
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                              ),
-                                              icon: const Icon(
-                                                Icons.sync_rounded,
-                                                size: 14,
-                                              ),
-                                              label: const Text(
-                                                'Save & Sync to Phone',
-                                              ),
-                                              onPressed: busy
-                                                  ? null
-                                                  : () => _syncToVault(file),
-                                            ),
-                                            TextButton.icon(
-                                              key: Key('shot_delete_$index'),
-                                              style: TextButton.styleFrom(
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                                foregroundColor: colors.danger,
-                                              ),
-                                              icon: const Icon(
-                                                Icons.delete_outline_rounded,
-                                                size: 14,
-                                              ),
-                                              label: const Text('Delete Now'),
-                                              onPressed: busy
-                                                  ? null
-                                                  : () => _deleteNow(file),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            return _ScreenshotGridTile(
+                              key: Key('shot_tile_$index'),
+                              keepButtonKey: Key('shot_keep_$index'),
+                              file: file,
+                              busy: _busyPath == file.path,
+                              onOpen: () => _openPreview(file),
+                              onKeepPermanently: () => _keepPermanently(file),
                             );
                           },
                         ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ScreenshotGridTile extends StatefulWidget {
+  final Key keepButtonKey;
+  final File file;
+  final bool busy;
+  final VoidCallback onOpen;
+  final VoidCallback onKeepPermanently;
+
+  const _ScreenshotGridTile({
+    super.key,
+    required this.keepButtonKey,
+    required this.file,
+    required this.busy,
+    required this.onOpen,
+    required this.onKeepPermanently,
+  });
+
+  @override
+  State<_ScreenshotGridTile> createState() => _ScreenshotGridTileState();
+}
+
+class _ScreenshotGridTileState extends State<_ScreenshotGridTile> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.notion;
+    final name = p.basename(widget.file.path);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onOpen,
+        child: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: _hover ? colors.surfaceHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Image.file(
+                        widget.file,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => Icon(
+                          Icons.broken_image_outlined,
+                          size: 28,
+                          color: colors.iconMuted,
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: -2,
+                      right: -2,
+                      child: AnimatedOpacity(
+                        opacity: (_hover || widget.busy) ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 110),
+                        child: Tooltip(
+                          message: 'Keep permanently',
+                          child: InkWell(
+                            key: widget.keepButtonKey,
+                            mouseCursor: SystemMouseCursors.click,
+                            borderRadius: BorderRadius.circular(6),
+                            onTap:
+                                widget.busy ? null : widget.onKeepPermanently,
+                            child: Container(
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.72),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                Icons.bookmark_add_outlined,
+                                size: 14,
+                                color: widget.busy
+                                    ? Colors.white54
+                                    : Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                name,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: NotionTheme.inter(
+                  size: 12,
+                  weight: FontWeight.w400,
+                  color: colors.textPrimary,
+                  height: 1.25,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

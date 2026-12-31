@@ -336,7 +336,7 @@ void main() {
       }
       await tester.pumpAndSettle();
 
-      expect(find.text('Offline • 1 queued'), findsOneWidget);
+      expect(find.text('1 queued'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('status_pill_button')));
       await tester.pumpAndSettle();

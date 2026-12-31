@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NoteSync
+Comment=Offline-first private notes, files, and local LAN sync
+Exec=/usr/local/bin/localvault
+Icon=com.localvault.localvault
+StartupWMClass=com.localvault.localvault
+Terminal=false
+Categories=Utility;Office;

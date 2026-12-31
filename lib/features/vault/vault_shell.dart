@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants.dart';
 import '../../core/storage/app_database.dart';
 import '../delete_flow/widgets/sync_queue_inspector_modal.dart';
+import '../pairing/pairing_providers.dart';
+import '../sync/laptop_server.dart';
 import '../sync/sync_providers.dart';
 import 'theme/notion_theme.dart';
 import 'vault_providers.dart';
@@ -32,31 +34,57 @@ class _VaultShellState extends ConsumerState<VaultShell>
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final GlobalKey<NoteEditorPaneState> _editorKey =
       GlobalKey<NoteEditorPaneState>();
+  LaptopServer? _observedServer;
+  late final SyncScheduler _syncScheduler;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _syncScheduler = ref.read(syncSchedulerProvider);
+    _observedServer = ref.read(laptopServerProvider);
+    _observedServer?.lastSyncAt.addListener(_onLaptopServerSynced);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && Platform.isAndroid) {
-        unawaited(ref.read(syncSchedulerProvider).runSyncNow());
+      if (!mounted) return;
+      if (Platform.isAndroid) {
+        unawaited(_syncScheduler.runSyncNow());
+        _syncScheduler.startForegroundPolling();
+      } else if (_observedServer?.lastSyncAt.value != null) {
+        ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.synced);
       }
     });
   }
 
+  void _onLaptopServerSynced() {
+    if (!mounted) return;
+    if (_observedServer?.lastSyncAt.value != null) {
+      ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.synced);
+    }
+  }
+
   @override
   void dispose() {
+    _observedServer?.lastSyncAt.removeListener(_onLaptopServerSynced);
+    if (Platform.isAndroid) {
+      _syncScheduler.stopForegroundPolling();
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
-      unawaited(ref.read(syncSchedulerProvider).runSyncNow());
+    if (state == AppLifecycleState.resumed) {
+      if (Platform.isAndroid) {
+        unawaited(_syncScheduler.runSyncNow(silent: true));
+        _syncScheduler.startForegroundPolling();
+      }
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      if (Platform.isAndroid) {
+        _syncScheduler.stopForegroundPolling();
+      }
       unawaited(_flushEditorIfActive());
     }
   }
@@ -131,7 +159,13 @@ class _VaultShellState extends ConsumerState<VaultShell>
 
             // Default Home view: open the real editable Home page using the
             // exact same NoteEditorPane as every other page!
-            final homeItem = findById(homePageIdAsync.value);
+            final homeItem = findById(homePageIdAsync.value) ??
+                allItems
+                    .where((i) =>
+                        i.parentId == null &&
+                        i.type == ItemType.note &&
+                        i.name == 'Home')
+                    .firstOrNull;
             if (homeItem != null) {
               return NoteEditorPane(
                 key: _editorKey,
@@ -139,15 +173,52 @@ class _VaultShellState extends ConsumerState<VaultShell>
               );
             }
 
+            if (homePageIdAsync.hasError) {
+              return ColoredBox(
+                color: colors.canvas,
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Could not open Home page: ${homePageIdAsync.error}',
+                          textAlign: TextAlign.center,
+                          style: NotionTheme.inter(
+                            size: 13.5,
+                            color: colors.danger,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton(
+                          onPressed: () => ref.invalidate(homePageIdProvider),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            if (homePageIdAsync.hasValue) {
+              // Home ID resolved but not yet visible in the items stream;
+              // refresh cleanly rather than spinning forever.
+              return ColoredBox(
+                color: colors.canvas,
+                child: Center(
+                  child: TextButton(
+                    onPressed: () => ref.invalidate(homePageIdProvider),
+                    child: const Text('Open Home'),
+                  ),
+                ),
+              );
+            }
+
             return ColoredBox(
               color: colors.canvas,
-              child: const Center(
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
+              child: const SizedBox.shrink(),
             );
           },
         );

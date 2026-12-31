@@ -8,6 +8,7 @@ import 'package:workmanager/workmanager.dart';
 import '../../core/constants.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/storage/blob_storage.dart';
+import '../pairing/pairing_providers.dart';
 import '../vault/vault_providers.dart';
 import 'mdns_service.dart';
 import 'sync_client.dart';
@@ -86,23 +87,48 @@ final syncBadgeStateProvider =
   SyncBadgeNotifier.new,
 );
 
-/// Debounced (3s) sync trigger used after saving notes, importing files, or
-/// queuing 3-way deletes on Android.
+/// Debounced (3s) + foreground periodic (4s on Android) sync trigger so edits
+/// appear quickly on both devices using pure HTTP over LAN.
 class SyncScheduler {
   final Ref ref;
   Timer? _debounce;
+  Timer? _foregroundPollTimer;
+  bool _pollInFlight = false;
 
   SyncScheduler(this.ref);
 
-  void scheduleDebouncedSync({Duration delay = const Duration(seconds: 3)}) {
+  void scheduleDebouncedSync({Duration delay = const Duration(seconds: 2)}) {
     if (!Platform.isAndroid) return;
     _debounce?.cancel();
     _debounce = Timer(delay, () {
-      unawaited(runSyncNow());
+      unawaited(runSyncNow(silent: true));
     });
   }
 
-  Future<String> runSyncNow() async {
+  /// Starts lightweight foreground polling while Android app is visible so
+  /// changes made on the laptop appear automatically within seconds.
+  void startForegroundPolling({
+    Duration interval = const Duration(seconds: 4),
+  }) {
+    if (!Platform.isAndroid) return;
+    _foregroundPollTimer?.cancel();
+    _foregroundPollTimer = Timer.periodic(interval, (_) {
+      if (_pollInFlight) return;
+      _pollInFlight = true;
+      unawaited(
+        runSyncNow(silent: true).whenComplete(() {
+          _pollInFlight = false;
+        }),
+      );
+    });
+  }
+
+  void stopForegroundPolling() {
+    _foregroundPollTimer?.cancel();
+    _foregroundPollTimer = null;
+  }
+
+  Future<String> runSyncNow({bool silent = false}) async {
     final dao = ref.read(vaultDaoProvider);
     final enabled = await dao.isSyncEnabled();
     if (!enabled) {
@@ -112,23 +138,60 @@ class SyncScheduler {
 
     final role = await dao.getDeviceRole();
     if (role == DeviceRole.laptop) {
-      final peers = await ref.read(appDatabaseProvider).select(
-            ref.read(appDatabaseProvider).peerConfig,
-          ).get();
+      final server = ref.read(laptopServerProvider);
+      if (server == null || !server.isRunning) {
+        ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.error);
+        return 'Laptop HTTPS server is not running (check port 8080).';
+      }
+      final peers = await ref
+          .read(appDatabaseProvider)
+          .select(ref.read(appDatabaseProvider).peerConfig)
+          .get();
       if (peers.isEmpty) {
-        return 'Server ready. Pair your phone in Settings to sync.';
+        ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.offline);
+        return 'Server listening on :${server.boundPort ?? 8080}. Pair your phone in Settings.';
+      }
+      final lastSync = server.lastSyncAt.value;
+      if (lastSync != null) {
+        ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.synced);
+        final agoSec = DateTime.now().difference(lastSync).inSeconds;
+        final agoText = agoSec < 5
+            ? 'just now'
+            : (agoSec < 60 ? '${agoSec}s ago' : '${agoSec ~/ 60}m ago');
+        return 'Laptop server online • Last phone sync $agoText.';
       }
       ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.synced);
-      return 'Laptop server is online and listening for phone sync.';
+      return 'Laptop server online on :${server.boundPort ?? 8080} • Waiting for phone sync.';
     }
 
-    ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.syncing);
-    final result = await ref.read(syncClientProvider).syncNow();
+    final client = ref.read(syncClientProvider);
+    if (client.isSyncing) {
+      return 'Sync already in progress.';
+    }
+
+    if (silent) {
+      final peers = await ref
+          .read(appDatabaseProvider)
+          .select(ref.read(appDatabaseProvider).peerConfig)
+          .get();
+      if (peers.isEmpty) {
+        ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.offline);
+        return 'No laptop paired yet. Open Settings to pair.';
+      }
+    }
+
+    final currentBadge = ref.read(syncBadgeStateProvider);
+    if (!silent || currentBadge != SyncBadgeState.synced) {
+      ref.read(syncBadgeStateProvider.notifier).set(SyncBadgeState.syncing);
+    }
+
+    final result = await client.syncNow();
     final nextState = switch (result.outcome) {
       SyncOutcome.synced => SyncBadgeState.synced,
       SyncOutcome.paused => SyncBadgeState.paused,
       SyncOutcome.offline || SyncOutcome.unpaired => SyncBadgeState.offline,
-      SyncOutcome.alreadyRunning => SyncBadgeState.syncing,
+      SyncOutcome.alreadyRunning =>
+        silent ? currentBadge : SyncBadgeState.syncing,
       SyncOutcome.authFailed || SyncOutcome.error => SyncBadgeState.error,
     };
     ref.read(syncBadgeStateProvider.notifier).set(nextState);
@@ -137,6 +200,7 @@ class SyncScheduler {
 
   void dispose() {
     _debounce?.cancel();
+    _foregroundPollTimer?.cancel();
   }
 }
 

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:workmanager/workmanager.dart';
 
+import 'core/constants.dart';
 import 'core/storage/app_database.dart';
 import 'core/storage/blob_storage.dart';
 import 'features/pairing/pairing_providers.dart';
@@ -24,6 +25,9 @@ Future<void> main() async {
 
   final database = AppDatabase();
   await database.vaultDao.ensureInitialized();
+  final savedTheme = await database.vaultDao.getSetting(SettingKey.themeMode);
+  final initialThemeMode =
+      savedTheme == 'dark' ? ThemeMode.dark : ThemeMode.light;
 
   if (Platform.isAndroid) {
     try {
@@ -61,6 +65,7 @@ Future<void> main() async {
       overrides: [
         appDatabaseProvider.overrideWithValue(database),
         blobStorageProvider.overrideWithValue(blobStorage),
+        initialThemeModeProvider.overrideWithValue(initialThemeMode),
         laptopServerProvider.overrideWithValue(laptopServer),
         if (mdnsService != null)
           mdnsServiceProvider.overrideWithValue(mdnsService),
@@ -81,7 +86,7 @@ class LocalVaultApp extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider);
 
     return MaterialApp(
-      title: 'LocalVault',
+      title: 'NoteSync',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
       theme: NotionTheme.build(Brightness.light),

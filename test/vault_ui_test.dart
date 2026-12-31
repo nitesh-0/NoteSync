@@ -11,6 +11,7 @@ import 'package:localvault/core/utils/file_utils.dart';
 import 'package:localvault/features/vault/models/page_document.dart';
 import 'package:localvault/features/vault/vault_providers.dart';
 import 'package:localvault/features/vault/vault_service.dart';
+import 'package:localvault/features/vault/widgets/note_editor_pane.dart';
 import 'package:localvault/features/vault/widgets/sync_status_bar.dart';
 import 'package:localvault/main.dart';
 import 'package:material_ui/material_ui.dart';
@@ -234,7 +235,7 @@ Free-form thoughts anywhere on the page.
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Offline'), findsOneWidget);
+      expect(find.text('Offline'), findsNothing);
       await tester.tap(find.byKey(const Key('top_sync_toggle')));
       await tester.pumpAndSettle();
 
@@ -292,8 +293,16 @@ Free-form thoughts anywhere on the page.
         return home != null && home.version >= 2;
       });
 
-      // Open 9-dots menu on Home and create a nested sub-page inside Home.
-      await tester.tap(find.byKey(const Key('page_dots_menu')));
+      // Non-empty text lines must NOT show the 9-dots menu handle.
+      expect(find.byKey(const Key('page_dots_menu')), findsNothing);
+
+      // Press Enter to create a new empty line below, where the 9-dots handle appears.
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.apps_rounded), findsOneWidget);
+
+      // Open 9-dots menu on the new empty line and create a nested sub-page.
+      await tester.tap(find.byIcon(Icons.apps_rounded));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('dots_action_page')));
       await pumpUntil(tester, () async {
@@ -338,7 +347,10 @@ Free-form thoughts anywhere on the page.
         );
       });
       expect(verification!.parentMatchesHome, isTrue);
-      expect(verification.homeText, 'Welcome to my Home page.');
+      expect(
+        verification.homeText,
+        startsWith('Welcome to my Home page.\n[Untitled](localvault://'),
+      );
       expect(verification.subText, 'Pure offline-first free writing.');
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -372,10 +384,11 @@ Free-form thoughts anywhere on the page.
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('New page'), findsNothing);
+      expect(find.byKey(const Key('nav_home_btn')), findsNothing);
       await tester.tap(find.byTooltip('Open menu'));
       await tester.pumpAndSettle();
-      expect(find.text('New page'), findsOneWidget);
+      expect(find.byKey(const Key('nav_home_btn')), findsOneWidget);
+      expect(find.text('New page'), findsNothing);
       expect(find.text('PAGES'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -531,9 +544,10 @@ Free-form thoughts anywhere on the page.
       await tester.pumpAndSettle();
       expect(find.text('DeepGrandchild'), findsOneWidget);
 
-      // Pages with empty text & child pages open cleanly with NO stuck blank line.
+      // Pages with empty text & child pages open cleanly with NO stuck blank line
+      // and NO 9-dots icon next to the title.
       expect(find.byKey(const Key('note_editor_textfield')), findsNothing);
-      expect(find.byKey(const Key('page_dots_menu')), findsOneWidget);
+      expect(find.byKey(const Key('page_dots_menu')), findsNothing);
 
       // Pressing Enter in the title creates a fresh writing line; Backspace
       // deletes that empty line itself cleanly (does NOT jump back to title).
@@ -551,7 +565,7 @@ Free-form thoughts anywhere on the page.
         find.byKey(const Key('page_title_field')),
       );
       expect(titleField.focusNode!.hasFocus, isFalse);
-      expect(find.byKey(const Key('page_dots_menu')), findsOneWidget);
+      expect(find.byKey(const Key('page_dots_menu')), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 10));
@@ -607,13 +621,17 @@ Free-form thoughts anywhere on the page.
           child: const LocalVaultApp(),
         ),
       );
+      final editorImage = find.descendant(
+        of: find.byType(NoteEditorPane),
+        matching: find.byType(Image),
+      );
       await pumpUntil(
         tester,
-        () async => find.byType(Image).evaluate().isNotEmpty,
+        () async => editorImage.evaluate().isNotEmpty,
       );
       await tester.pump(const Duration(milliseconds: 100));
 
-      final imgBottomY = tester.getBottomLeft(find.byType(Image)).dy;
+      final imgBottomY = tester.getBottomLeft(editorImage).dy;
 
       // Click empty space BELOW the image.
       await tester.tapAt(Offset(640, imgBottomY + 60));
@@ -628,6 +646,393 @@ Free-form thoughts anywhere on the page.
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    testWidgets(
+        'Clicking below a child page on Home creates a new text line BELOW it',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.runAsync(() async {
+        final emptyBlob = await storage.writeBytes(Uint8List(0));
+        final home = await db.vaultDao.createNote(
+          name: 'Home',
+          blobHash: emptyBlob.hash,
+          sizeBytes: 0,
+        );
+        await db.vaultDao.setSetting('home_page_id', home.id);
+        await db.vaultDao.createNote(
+          name: 'TestOne',
+          parentId: home.id,
+          blobHash: emptyBlob.hash,
+          sizeBytes: 0,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () async => find.text('TestOne').evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      final childBottomY = tester.getBottomLeft(find.text('TestOne')).dy;
+
+      // Click anywhere in the blank canvas below the child page.
+      await tester.tapAt(Offset(640, childBottomY + 120));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final editorFields = find.byType(TextField);
+      expect(editorFields, findsNWidgets(2)); // Title + new line below TestOne
+      final newFieldTopY = tester.getTopLeft(editorFields.last).dy;
+      expect(newFieldTopY, greaterThan(childBottomY));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    testWidgets(
+        'Title stays single-line and pressing Enter creates a text line below',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.runAsync(() async {
+        final blob = await storage.writeBytes(
+          Uint8List.fromList('Existing body'.codeUnits),
+        );
+        final home = await db.vaultDao.createNote(
+          name: 'Home',
+          blobHash: blob.hash,
+          sizeBytes: blob.sizeBytes,
+        );
+        await db.vaultDao.setSetting('home_page_id', home.id);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () async =>
+            find.byKey(const Key('page_title_field')).evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      final titleFinder = find.byKey(const Key('page_title_field'));
+      final titleWidget = tester.widget<TextField>(titleFinder);
+      expect(titleWidget.maxLines, 1);
+
+      await tester.tap(titleFinder);
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pumpAndSettle();
+
+      // Title still has no newline; a new empty text line was inserted above body.
+      expect(titleWidget.controller!.text, 'Home');
+      final firstLine = tester.widget<TextField>(
+        find.byKey(const Key('note_editor_textfield')),
+      );
+      expect(firstLine.controller!.text, isEmpty);
+      expect(firstLine.focusNode!.hasFocus, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    test(
+        'ensureHomePage handles synced duplicate Home notes without cycling',
+        () async {
+      final service = VaultService(dao: db.vaultDao, blobStorage: storage);
+      final emptyBlob = await storage.writeBytes(Uint8List(0));
+      final homeA = await db.vaultDao.createNote(
+        name: 'Home',
+        parentId: null,
+        blobHash: emptyBlob.hash,
+        sizeBytes: 0,
+      );
+      final homeB = await db.vaultDao.createNote(
+        name: 'Home',
+        parentId: null,
+        blobHash: emptyBlob.hash,
+        sizeBytes: 0,
+      );
+      // Simulate peer nesting homeA under homeB.
+      await db.vaultDao.moveItem(homeA.id, homeB.id);
+      await db.vaultDao.setSetting('home_page_id', homeA.id);
+
+      final resolved = await service.ensureHomePage();
+      expect(resolved.id, homeB.id);
+      expect(resolved.parentId, isNull);
+    });
+
+    testWidgets(
+        'Opening unmodified .md note with unembedded child image does not bump version',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final pngBytes = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+      ]);
+
+      late String noteId;
+      late int initialVersion;
+      await tester.runAsync(() async {
+        final noteBlob = await storage.writeBytes(
+          Uint8List.fromList('Hello'.codeUnits),
+        );
+        final note = await db.vaultDao.createNote(
+          name: 'TestOne.md',
+          blobHash: noteBlob.hash,
+          sizeBytes: noteBlob.sizeBytes,
+        );
+        await db.vaultDao.setSetting('home_page_id', note.id);
+        noteId = note.id;
+        initialVersion = note.version;
+
+        final imgBlob = await storage.writeBytes(pngBytes);
+        await db.vaultDao.createFile(
+          name: 'shot.png',
+          parentId: note.id,
+          blobHash: imgBlob.hash,
+          sizeBytes: imgBlob.sizeBytes,
+          mimeType: 'image/png',
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      final editorImage = find.descendant(
+        of: find.byType(NoteEditorPane),
+        matching: find.byType(Image),
+      );
+      await pumpUntil(
+        tester,
+        () async => editorImage.evaluate().isNotEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Dispose without editing anything.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final after = await tester.runAsync(() => db.vaultDao.getItemById(noteId));
+      expect(after!.version, initialVersion);
+      expect(after.name, 'TestOne.md');
+    });
+
+    test('PageDocument round-trips independent image w/h/l/t bounds', () {
+      const raw = '![photo.png](localvault://abc-123#w=420&h=240&l=36&t=28)';
+      final blocks = PageDocument.parse(raw);
+      expect(blocks, hasLength(1));
+      expect(blocks.first.type, PageBlockType.image);
+      expect(blocks.first.refItemId, 'abc-123');
+      expect(blocks.first.width, 420);
+      expect(blocks.first.height, 240);
+      expect(blocks.first.leftOffset, 36);
+      expect(blocks.first.topOffset, 28);
+      expect(PageDocument.serialize(blocks), raw);
+    });
+
+    testWidgets(
+        'Pressing Enter at start of written line inserts a blank line ABOVE it',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      late String homeId;
+      await tester.runAsync(() async {
+        final blob = await storage.writeBytes(
+          Uint8List.fromList('Hi, Its Working now'.codeUnits),
+        );
+        final home = await db.vaultDao.createNote(
+          name: 'Home',
+          blobHash: blob.hash,
+          sizeBytes: blob.sizeBytes,
+        );
+        await db.vaultDao.setSetting('home_page_id', home.id);
+        homeId = home.id;
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () async => find
+            .byKey(const Key('note_editor_textfield'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('note_editor_textfield')));
+      await tester.pump();
+      final ctrl = tester
+          .widget<TextField>(find.byKey(const Key('note_editor_textfield')))
+          .controller!;
+      ctrl.selection = const TextSelection.collapsed(offset: 0);
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(milliseconds: 950));
+      await pumpUntil(tester, () async {
+        final home = await db.vaultDao.getItemById(homeId);
+        return home != null && home.version >= 2;
+      });
+
+      final saved = await tester.runAsync(() async {
+        final home = await db.vaultDao.getItemById(homeId);
+        return storage.readBlobText(home!.blobHash!);
+      });
+      expect(saved, '\nHi, Its Working now');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    testWidgets(
+        'Notion Backspace: removes empty line above, merges non-empty lines, and reverts heading',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      late String homeId;
+      await tester.runAsync(() async {
+        final blob = await storage.writeBytes(
+          Uint8List.fromList('Top\n\n# Bottom'.codeUnits),
+        );
+        final home = await db.vaultDao.createNote(
+          name: 'Home',
+          blobHash: blob.hash,
+          sizeBytes: blob.sizeBytes,
+        );
+        await db.vaultDao.setSetting('home_page_id', home.id);
+        homeId = home.id;
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            blobStorageProvider.overrideWithValue(storage),
+          ],
+          child: const LocalVaultApp(),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () async => find.byType(TextField).evaluate().length == 4,
+      );
+      await tester.pumpAndSettle();
+
+      // Focus "# Bottom" block (last TextField) at offset 0.
+      final bottomFinder = find.byType(TextField).last;
+      await tester.tap(bottomFinder);
+      await tester.pump();
+      tester.widget<TextField>(bottomFinder).controller!.selection =
+          const TextSelection.collapsed(offset: 0);
+      await tester.pump();
+
+      // 1st Backspace: reverts Heading 1 -> plain Text (keeps "Bottom").
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNWidgets(4));
+
+      // 2nd Backspace: deletes the empty line above -> moves "Bottom" up!
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNWidgets(3));
+
+      // 3rd Backspace: merges "Bottom" onto the end of "Top" -> "TopBottom".
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pump(const Duration(milliseconds: 950));
+      await pumpUntil(tester, () async {
+        final home = await db.vaultDao.getItemById(homeId);
+        return home != null && home.version >= 2;
+      });
+
+      final saved = await tester.runAsync(() async {
+        final home = await db.vaultDao.getItemById(homeId);
+        return storage.readBlobText(home!.blobHash!);
+      });
+      expect(saved, 'TopBottom');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    });
+
+    test('PageDocument round-trips numbered lists and soft text colors', () {
+      const raw = '1. First<!--c:blue-->\n2. Second\n# Title<!--c:purple-->';
+      final blocks = PageDocument.parse(raw);
+      expect(blocks, hasLength(3));
+      expect(blocks[0].type, PageBlockType.numbered);
+      expect(blocks[0].text, 'First');
+      expect(blocks[0].color, 'blue');
+      expect(blocks[1].type, PageBlockType.numbered);
+      expect(blocks[1].text, 'Second');
+      expect(blocks[1].color, isNull);
+      expect(blocks[2].type, PageBlockType.heading1);
+      expect(blocks[2].text, 'Title');
+      expect(blocks[2].color, 'purple');
+      expect(PageDocument.serialize(blocks), raw);
     });
   });
 }

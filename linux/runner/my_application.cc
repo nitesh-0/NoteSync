@@ -33,7 +33,19 @@ static void my_application_activate(GApplication* application) {
   // gtk_header_bar_set_show_close_button(header_bar, TRUE);
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
-  gtk_window_set_title(window, "localvault");
+  gtk_window_set_title(window, "NoteSync");
+  gtk_window_set_icon_name(window, "com.localvault.localvault");
+  const char* icon_candidates[] = {
+      "/usr/share/icons/hicolor/256x256/apps/com.localvault.localvault.png",
+      "/usr/share/icons/hicolor/256x256/apps/localvault.png",
+      "linux/runner/icons/localvault_256.png",
+  };
+  for (const char* icon_path : icon_candidates) {
+    if (g_file_test(icon_path, G_FILE_TEST_EXISTS)) {
+      gtk_window_set_icon_from_file(window, icon_path, nullptr);
+      break;
+    }
+  }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

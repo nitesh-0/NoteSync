@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
@@ -35,6 +36,10 @@ class LaptopServer {
   HttpServer? _httpsServer;
   HttpServer? _loopbackServer;
   ServerCertificateInfo? _certInfo;
+
+  /// Emits whenever a phone completes a manifest sync or blob upload so the
+  /// desktop top bar reflects live connectivity immediately.
+  final ValueNotifier<DateTime?> lastSyncAt = ValueNotifier<DateTime?>(null);
 
   LaptopServer({
     required this.db,
@@ -261,6 +266,32 @@ class LaptopServer {
     }
 
     final body = await readBoundedJsonMap(request);
+    final rawDeviceName = body['device_name'];
+    if (rawDeviceName is String) {
+      final cleanName = rawDeviceName
+          .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '')
+          .trim();
+      if (cleanName.isNotEmpty) {
+        final capped = cleanName.length > 80
+            ? cleanName.substring(0, 80)
+            : cleanName;
+        final authHeader = request.headers['authorization'];
+        final token = (authHeader != null && authHeader.startsWith('Bearer '))
+            ? authHeader.substring(7).trim()
+            : '';
+        final peers = await db.select(db.peerConfig).get();
+        for (final peer in peers) {
+          if (token.isNotEmpty &&
+              peer.sharedToken.isNotEmpty &&
+              TlsManager.constantTimeEquals(token, peer.sharedToken) &&
+              peer.peerName != capped) {
+            await (db.update(db.peerConfig)
+                  ..where((t) => t.peerDeviceId.equals(peer.peerDeviceId)))
+                .write(PeerConfigCompanion(peerName: Value(capped)));
+          }
+        }
+      }
+    }
     final rawItems = (body['items'] as List<dynamic>?) ?? const [];
     final phoneItems = <SyncItemDto>[];
     for (final entry in rawItems) {
@@ -324,6 +355,8 @@ class LaptopServer {
       }
     });
 
+    lastSyncAt.value = DateTime.now();
+
     return _jsonResponse(200, {
       'to_download': [for (final i in diff.toDownload) i.toJson()],
       'conflict_copies': [for (final i in diff.conflictCopies) i.toJson()],
@@ -373,6 +406,8 @@ class LaptopServer {
           await commitItemSyncedVersion(db, item.id, item.version);
         }
       }
+
+      lastSyncAt.value = DateTime.now();
 
       return _jsonResponse(200, {
         'hash': result.hash,

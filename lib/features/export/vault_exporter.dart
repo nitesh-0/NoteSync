@@ -41,7 +41,7 @@ class VaultExporter {
   /// Returns `null` if the user cancels the folder picker.
   Future<VaultExportResult?> pickAndExport() async {
     final uri = await FilePicker.pickDirectory(
-      dialogTitle: 'Choose Export Folder for LocalVault Backup',
+      dialogTitle: 'Choose Export Folder for NoteSync Backup',
     );
     if (uri == null) return null;
     if (uri.scheme != 'file') {

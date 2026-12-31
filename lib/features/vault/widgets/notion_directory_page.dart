@@ -327,7 +327,7 @@ class _NotionDirectoryPageState extends ConsumerState<NotionDirectoryPage> {
                               children: [
                                 if (folder == null)
                                   Text(
-                                    'LocalVault',
+                                    'NoteSync',
                                     style: NotionTheme.inter(
                                       size: 40,
                                       weight: FontWeight.w700,

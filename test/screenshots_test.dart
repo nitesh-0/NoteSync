@@ -62,7 +62,7 @@ void main() {
       }
     });
 
-    test('imports valid PNG into /Screenshots folder with sync_scope=both and reuses folder',
+    test('imports valid PNG into /Screenshots folder with sync_scope=laptop_only and reuses folder',
         () async {
       final shot1 = File(p.join(tempShotsDir.path, 'shot_1.png'));
       final shot2 = File(p.join(tempShotsDir.path, 'shot_2.png'));
@@ -74,7 +74,7 @@ void main() {
 
       expect(item1.type, ItemType.file);
       expect(item1.mimeType, 'image/png');
-      expect(item1.syncScope, SyncScope.both);
+      expect(item1.syncScope, SyncScope.laptopOnly);
       expect(item1.parentId, isNotNull);
       expect(item2.parentId, item1.parentId); // Reuses /Screenshots folder.
       expect(await shot1.exists(), isFalse);
@@ -82,7 +82,7 @@ void main() {
 
       final folder = await db.vaultDao.getItemById(item1.parentId!);
       expect(folder?.name, 'Screenshots');
-      expect(folder?.syncScope, SyncScope.both);
+      expect(folder?.syncScope, SyncScope.laptopOnly);
       expect(await storage.readBlob(item1.blobHash!), _validPngBytes);
     });
 
@@ -177,7 +177,7 @@ void main() {
         final body2 =
             jsonDecode(await utf8.decodeStream(res2)) as Map<String, dynamic>;
         expect(body2['name'], 'valid.png');
-        expect(body2['sync_scope'], SyncScope.both);
+        expect(body2['sync_scope'], SyncScope.laptopOnly);
       } finally {
         client.close(force: true);
         await server.stop();
@@ -225,18 +225,36 @@ void main() {
 
       expect(find.text('Temp Screenshots'), findsOneWidget);
       expect(find.text('drawer_shot.png'), findsOneWidget);
-      expect(find.text('Keep Permanently'), findsOneWidget);
-      expect(find.text('Save & Sync to Phone'), findsOneWidget);
-      expect(find.text('Delete Now'), findsOneWidget);
+      expect(find.byKey(const Key('shot_keep_0')), findsOneWidget);
+      expect(find.byKey(const Key('temp_screenshots_drawer_toggle')),
+          findsOneWidget);
+      expect(find.text('Paste'), findsNothing);
+      expect(find.text('Save to Vault (PC only)'), findsNothing);
+      expect(find.text('Delete Now'), findsNothing);
 
-      // Directly verify promotion moves PNG into /Screenshots and removes temp file.
+      // Toggling off inside the drawer persists the setting & shows off state.
+      await tester.tap(find.byKey(const Key('temp_screenshots_drawer_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('Temp screenshots turned off'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('temp_screenshots_drawer_toggle')));
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+        if (find.text('drawer_shot.png').evaluate().isNotEmpty) break;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('drawer_shot.png'), findsOneWidget);
+
+      // Directly verify promotion moves PNG into /Screenshots (PC-only) and removes temp file.
       final result = await tester.runAsync(() async {
         final item = await service.importScreenshotToVault(shot1.path);
         final stillExists = await shot1.exists();
         return (item: item, stillExists: stillExists);
       });
       expect(result!.item.name, 'drawer_shot.png');
-      expect(result.item.syncScope, SyncScope.both);
+      expect(result.item.syncScope, SyncScope.laptopOnly);
       expect(result.stillExists, isFalse);
 
       await tester.pumpWidget(const SizedBox.shrink());

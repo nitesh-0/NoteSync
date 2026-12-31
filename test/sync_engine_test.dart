@@ -14,6 +14,7 @@ import 'package:localvault/features/sync/laptop_server.dart';
 import 'package:localvault/features/sync/mdns_service.dart';
 import 'package:localvault/features/sync/sync_client.dart';
 import 'package:localvault/features/sync/sync_diff.dart';
+import 'package:localvault/features/vault/vault_service.dart';
 
 void main() {
   group('SyncDiff (pure Dart)', () {
@@ -503,6 +504,74 @@ void main() {
       expect(after?.isDeleted, 1);
       // Version bumped only once despite two identical command deliveries.
       expect(after?.version, 2);
+    });
+
+    test('fresh Laptop and Phone share canonical Home ID and sync edits both ways with zero conflict copies',
+        () async {
+      final laptopVault = VaultService(
+        dao: laptopDb.vaultDao,
+        blobStorage: laptopBlobs,
+      );
+      final phoneVault = VaultService(
+        dao: phoneDb.vaultDao,
+        blobStorage: phoneBlobs,
+      );
+
+      final laptopHome = await laptopVault.ensureHomePage();
+      final phoneHome = await phoneVault.ensureHomePage();
+
+      expect(laptopHome.id, kCanonicalHomePageId);
+      expect(phoneHome.id, kCanonicalHomePageId);
+      expect(laptopHome.lastSyncedVersion, 1);
+      expect(phoneHome.lastSyncedVersion, 1);
+
+      // User writes on Phone's Home page.
+      await phoneVault.saveNoteContent(
+        itemId: phoneHome.id,
+        content: 'Hello from phone',
+      );
+      final s1 = await client.syncNow(
+        targetUriOverride: serverUri,
+        skipMdns: true,
+      );
+      expect(s1.ok, isTrue, reason: s1.message);
+      expect(s1.conflictCopiesCreated, 0);
+
+      final laptopAfterPhoneEdit =
+          await laptopDb.vaultDao.getItemById(kCanonicalHomePageId);
+      expect(
+        await laptopBlobs.readBlobText(laptopAfterPhoneEdit!.blobHash!),
+        'Hello from phone',
+      );
+
+      // User edits on Laptop's Home page.
+      await laptopVault.saveNoteContent(
+        itemId: laptopHome.id,
+        content: 'Updated on laptop',
+      );
+      final s2 = await client.syncNow(
+        targetUriOverride: serverUri,
+        skipMdns: true,
+      );
+      expect(s2.ok, isTrue, reason: s2.message);
+      expect(s2.conflictCopiesCreated, 0);
+
+      final phoneAfterLaptopEdit =
+          await phoneDb.vaultDao.getItemById(kCanonicalHomePageId);
+      expect(
+        await phoneBlobs.readBlobText(phoneAfterLaptopEdit!.blobHash!),
+        'Updated on laptop',
+      );
+
+      // Exactly one Home page on each device.
+      final laptopHomes = (await laptopDb.vaultDao.getAllItems())
+          .where((e) => e.name == 'Home' && e.isDeleted == 0)
+          .toList();
+      final phoneHomes = (await phoneDb.vaultDao.getAllItems())
+          .where((e) => e.name == 'Home' && e.isDeleted == 0)
+          .toList();
+      expect(laptopHomes, hasLength(1));
+      expect(phoneHomes, hasLength(1));
     });
   });
 }

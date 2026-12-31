@@ -238,6 +238,16 @@ SyncDiffResult computeSyncDiff({
     } else if (pItem.type == ItemType.folder) {
       // For folders, keep laptop's metadata to preserve subtree hierarchy.
       toDownload.add(lItem);
+    } else if (pItem.id == kCanonicalHomePageId &&
+        pItem.sizeBytes == 0 &&
+        lItem.sizeBytes > 0) {
+      // Pristine empty Home on phone vs written Home on laptop -> keep laptop.
+      toDownload.add(lItem);
+    } else if (pItem.id == kCanonicalHomePageId &&
+        lItem.sizeBytes == 0 &&
+        pItem.sizeBytes > 0) {
+      // Pristine empty Home on laptop vs written Home on phone -> keep phone.
+      toUpload.add(pItem);
     } else {
       // Simultaneous offline edit conflict:
       // Keep laptop copy as the canonical ID, and create a new conflict copy

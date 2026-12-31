@@ -12,6 +12,7 @@ import '../sync/laptop_server.dart';
 import '../sync/sync_providers.dart';
 import 'theme/notion_theme.dart';
 import 'vault_providers.dart';
+import 'vault_service.dart';
 import 'widgets/file_viewer_pane.dart';
 import 'widgets/folder_tree_sidebar.dart';
 import 'widgets/note_editor_pane.dart';
@@ -135,16 +136,26 @@ class _VaultShellState extends ConsumerState<VaultShell>
               return null;
             }
 
+            final preferredHome = pickPreferredHome(allItems);
             final selectedItem = findById(selectedItemId);
             if (selectedItem != null) {
-              if (selectedItem.type == ItemType.note) {
+              // If two legacy devices created separate root Home UUIDs,
+              // transparently show the winning root Home with synced content.
+              final effectiveItem = (preferredHome != null &&
+                      selectedItem.parentId == null &&
+                      selectedItem.type == ItemType.note &&
+                      selectedItem.name == 'Home' &&
+                      selectedItem.id != preferredHome.id)
+                  ? preferredHome
+                  : selectedItem;
+              if (effectiveItem.type == ItemType.note) {
                 return NoteEditorPane(
                   key: _editorKey,
-                  item: selectedItem,
+                  item: effectiveItem,
                 );
               }
-              if (selectedItem.type == ItemType.file) {
-                return FileViewerPane(item: selectedItem);
+              if (effectiveItem.type == ItemType.file) {
+                return FileViewerPane(item: effectiveItem);
               }
             }
 
@@ -159,13 +170,7 @@ class _VaultShellState extends ConsumerState<VaultShell>
 
             // Default Home view: open the real editable Home page using the
             // exact same NoteEditorPane as every other page!
-            final homeItem = findById(homePageIdAsync.value) ??
-                allItems
-                    .where((i) =>
-                        i.parentId == null &&
-                        i.type == ItemType.note &&
-                        i.name == 'Home')
-                    .firstOrNull;
+            final homeItem = preferredHome ?? findById(homePageIdAsync.value);
             if (homeItem != null) {
               return NoteEditorPane(
                 key: _editorKey,

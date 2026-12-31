@@ -281,18 +281,20 @@ class VaultDao extends DatabaseAccessor<AppDatabase> with _$VaultDaoMixin {
 
   Future<VaultItem> createNote({
     required String name,
+    String? idOverride,
     String? parentId,
     String? blobHash,
     int sizeBytes = 0,
     String mimeType = 'text/markdown',
     String syncScope = SyncScope.both,
+    int lastSyncedVersion = 0,
   }) async {
     final cleanName = _normalizeName(name);
     _validateSyncScope(syncScope);
 
     return transaction(() async {
       await _assertValidParent(parentId);
-      final id = _uuid.v4();
+      final id = idOverride ?? _uuid.v4();
       final now = _nowMs();
       final companion = ItemsCompanion.insert(
         id: id,
@@ -304,7 +306,7 @@ class VaultDao extends DatabaseAccessor<AppDatabase> with _$VaultDaoMixin {
         sizeBytes: Value(sizeBytes),
         syncScope: Value(syncScope),
         version: const Value(1),
-        lastSyncedVersion: const Value(0),
+        lastSyncedVersion: Value(lastSyncedVersion),
         isDeleted: const Value(0),
         updatedAt: now,
       );

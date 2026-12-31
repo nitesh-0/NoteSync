@@ -80,3 +80,7 @@ class SettingKey {
   static const String themeMode = 'theme_mode';
   static const String tempScreenshotsEnabled = 'temp_screenshots_enabled';
 }
+
+/// Shared deterministic ID for the root `Home` page so every fresh Laptop and
+/// Android install edits and syncs the exact same `Home` record from day one.
+const String kCanonicalHomePageId = '00000000-0000-4000-8000-000000000001';

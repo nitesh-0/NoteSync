@@ -4,11 +4,39 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 
+import '../../core/constants.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/storage/blob_storage.dart';
 import '../../core/utils/file_utils.dart';
 
 /// Encapsulates offline vault mutations tying together `VaultDao` and `BlobStorage`.
+/// Deterministically picks the winning root `Home` note when multiple `Home`
+/// pages exist (e.g. after pairing two older installs created with random IDs).
+/// Prefers non-empty content, then higher `version`, then canonical ID, then ID.
+VaultItem? pickPreferredHome(Iterable<VaultItem> items) {
+  final rootHomes = items
+      .where(
+        (item) =>
+            item.isDeleted == 0 &&
+            item.parentId == null &&
+            item.type == ItemType.note &&
+            item.name == 'Home',
+      )
+      .toList();
+  if (rootHomes.isEmpty) return null;
+  rootHomes.sort((a, b) {
+    final aHasData = a.sizeBytes > 0 ? 1 : 0;
+    final bHasData = b.sizeBytes > 0 ? 1 : 0;
+    if (aHasData != bHasData) return bHasData.compareTo(aHasData);
+    if (a.version != b.version) return b.version.compareTo(a.version);
+    final aCanonical = a.id == kCanonicalHomePageId ? 1 : 0;
+    final bCanonical = b.id == kCanonicalHomePageId ? 1 : 0;
+    if (aCanonical != bCanonical) return bCanonical.compareTo(aCanonical);
+    return a.id.compareTo(b.id);
+  });
+  return rootHomes.first;
+}
+
 class VaultService {
   final VaultDao dao;
   final BlobStorage blobStorage;
@@ -66,29 +94,40 @@ class VaultService {
 
     final rootItems = await dao.getChildren(null);
 
-    // If our stored Home pointer was nested under another page during sync,
-    // prefer an actual root Home note if one exists.
-    if (home == null || home.parentId != null) {
-      final rootHomes = rootItems
-          .where((item) => item.type == 'note' && item.name == 'Home')
-          .toList()
-        ..sort((a, b) => a.id.compareTo(b.id));
-      if (rootHomes.isNotEmpty) {
-        home = rootHomes.first;
-        await dao.setSetting('home_page_id', home.id);
-      }
+    // If multiple root `Home` notes exist (e.g. legacy devices with random IDs)
+    // or our pointer was nested under another page, pick the deterministic
+    // winning root `Home` note (preferring the one with actual content).
+    final preferredRootHome = pickPreferredHome(rootItems);
+    if (preferredRootHome != null &&
+        (home == null ||
+            home.parentId != null ||
+            home.id != preferredRootHome.id)) {
+      home = preferredRootHome;
+      await dao.setSetting('home_page_id', home.id);
     }
 
     if (home == null) {
       final bytes = Uint8List.fromList(const []);
       final result = await blobStorage.writeBytes(bytes);
-      home = await dao.createNote(
-        name: 'Home',
-        parentId: null,
-        blobHash: result.hash,
-        sizeBytes: result.sizeBytes,
-        mimeType: 'text/plain',
-      );
+      // Use the shared canonical ID and `lastSyncedVersion: 1` so two fresh
+      // installs edit the exact same `Home` record with zero conflict copy.
+      final existingCanonical = await dao.getItemById(kCanonicalHomePageId);
+      if (existingCanonical != null &&
+          existingCanonical.isDeleted == 0 &&
+          existingCanonical.type == ItemType.note) {
+        home = existingCanonical;
+      } else {
+        home = await dao.createNote(
+          name: 'Home',
+          idOverride:
+              existingCanonical == null ? kCanonicalHomePageId : null,
+          parentId: null,
+          blobHash: result.hash,
+          sizeBytes: result.sizeBytes,
+          mimeType: 'text/plain',
+          lastSyncedVersion: existingCanonical == null ? 1 : 0,
+        );
+      }
       await dao.setSetting('home_page_id', home.id);
     }
 
